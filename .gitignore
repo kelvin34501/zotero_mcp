@@ -1,0 +1,18 @@
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+build/
+dist/
+
+# Local credentials and environment secrets; never commit their contents.
+/credential/
+.env
+.env.*
+
+# Local implementation plans, downloads, and processing artifacts.
+/tmp/
+
+# Local agent instructions.
+/AGENTS.md
