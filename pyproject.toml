@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools==84.2.1"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "zotero_mcp"
+version = "0.1.0"
+description = "A small, read-only MCP server for the local Zotero API"
+requires-python = ">=3.11"
+dependencies = ["mcp>=2.3.0,<3", "httpx>=0.28.1,<0.29", "pydantic>=2.14.3,<3"]
+
+[dependency-groups]
+dev = ["pytest>=9.2.0,<10", "pytest-asyncio>=1.5.0,<2"]
+
+[tool.uv]
+required-version = "==0.13.8"
+
+[project.scripts]
+zotero_mcp = "zotero_mcp.server:main"
+# Preserve existing MCP client configurations during the package rename.
+local-zotero-mcp = "zotero_mcp.server:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["test"]
+pythonpath = ["src"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
