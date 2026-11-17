@@ -90,8 +90,11 @@ In this workspace, the bootstrapped uv executable is `tmp/uv-tool/bin/uv`.
 If uv is not on your PATH, prepend `$PWD/tmp/uv-tool/bin` to PATH before running
 the commands below. Use `UV_CACHE_DIR="$PWD/tmp/uv-cache"` for a local cache.
 
-Set the MCP client's working directory to the repository root and launch the executable shown above with **stdio**, no
-arguments, and no Zotero credentials. This project has not changed any client configuration.
+For the default read-only tools, set the MCP client's working directory to the repository root
+and launch the executable shown above with **stdio**, no arguments, and no Zotero credentials. See the
+[PDF setup](#optional-local-pdf-tools) and
+[library and retrieval setup](#library-editing-attachments-metadata-and-downloads)
+below for optional capabilities and working-directory requirements.
 
 ## Optional local PDF tools
 
