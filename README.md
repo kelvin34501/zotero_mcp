@@ -13,9 +13,11 @@ Keep Zotero running with local API access enabled. No API key or database mount 
 ```text
 ./
   src/zotero_mcp/client.py  # Fixed destination, endpoint allowlist, bounded GET requests
-  src/zotero_mcp/server.py  # Six Zotero tools, nine optional PDF tools, stdio entry point
+  src/zotero_mcp/server.py  # Six Zotero tools, ten optional PDF tools, stdio entry point
   src/zotero_mcp/pdf.py     # Configured file roots and worker lifecycle
   src/zotero_mcp/pdf_worker.py # Isolated PDF processing and OCR engines
+  src/zotero_mcp/pdf_export.py # Persistent searchable PDF export jobs
+  src/zotero_mcp/pdf_export_worker.py # Invisible text layers and validated assembly
   src/zotero_mcp/ocr_state.py # Durable manifests, page checkpoints, interprocess locks
   src/zotero_mcp/ocr_schedule.py # Memory admission and process-tree monitoring
   src/zotero_mcp/ocr_engine.py # Engine and model fingerprints for resume compatibility
@@ -122,6 +124,7 @@ Create the input directory and place the PDFs there before starting the server.
 | `pdf_ocr_result` | Paginated text blocks, bounding boxes, and confidence for any completed page |
 | `pdf_list_jobs` | Discover saved jobs and progress after reconnecting |
 | `pdf_resume_job` | Resume unfinished pages or explicitly retry failed pages |
+| `pdf_export_searchable` | Create a validated searchable PDF copy from saved OCR checkpoints |
 
 PDF page numbers start at **1**. For OCR, omit `languages` to use `eng` with
 Tesseract or `auto` with RapidOCR. Tesseract also accepts combinations such as
@@ -132,9 +135,9 @@ across processes. Job manifests record engine/package versions and model hashes;
 resuming with different engines or models is refused. Model files are separate from
 Python dependency lockfiles. Keep the model cache for resumption.
 
-OCR produces a private JSON artifact containing text and coordinates. It currently
-**does not embed a searchable PDF text layer, update Zotero's index, or replace an
-attachment**. Native text is reused unless `force=true`; pages containing both
+OCR produces private JSON checkpoints containing text and coordinates. Use the separate
+`pdf_export_searchable` tool to embed saved results in a new PDF. These tools **do not
+update Zotero's index or replace an attachment**. Native text is reused unless `force=true`; pages containing both
 native text and scanned text may need `force=true`. Bounding boxes use unrotated
 PDF coordinates in points, with a top-left origin. Confidence is engine-specific
 and is null for native text; scores are not calibrated across engines. Reading
@@ -232,7 +235,8 @@ whole has no ten-minute cutoff.
 
 On POSIX, cancellation terminates worker process groups, and a worker watchdog
 terminates its group if the MCP parent crashes. Generated worker files are limited
-to 256 MiB each. Workers retain the server user's filesystem/network permissions;
+to 256 MiB each, with the searchable export assembly exception below.
+Workers retain the server user's filesystem/network permissions;
 this is not an OS security sandbox.
 
 The work directory is private (0700), and snapshots/results are 0600. Completed
@@ -242,6 +246,66 @@ Interprocess locks prevent duplicate resumption; only one executing server may o
 a work directory at a time (other instances can read job status). Shut down the owner
 before handing the directory to another server. Retain the work directory to retain
 resumability; deleting a job directory deletes its checkpoints and snapshot.
+
+### Searchable PDF copies
+
+Call `pdf_export_searchable` with a saved OCR job ID:
+
+```json
+{"job_id": "job-..."}
+```
+
+The response contains an `export-...` job ID. Use `pdf_job_status`, `pdf_cancel_job`,
+`pdf_resume_job`, and `pdf_list_jobs` with that ID. When status is `succeeded`,
+`result.output_path` identifies the validated new PDF. The original file and Zotero
+attachment are preserved. Export needs the `pdf` extra only: it uses the captured
+text and coordinates, without OCR engines, model downloads, or recognition work.
+
+By default, every page in the OCR job's selection must be completed. Set
+`allow_partial: true` to capture only its currently completed pages. Unprocessed
+selected pages are reported in the paginated status and completion counts; finishing
+OCR later does not change an existing export. Every source page remains in the PDF,
+including pages outside the OCR selection. Existing text pages are preserved, even
+when recognition used `force=true`; replacing a broken existing layer or adding
+scanned text to a mixed native/scanned page is not implemented. Empty OCR pages are
+reported separately and receive no text layer.
+
+Export keeps its own snapshot and a frozen copy of each selected OCR checkpoint.
+It prepares small invisible text-only PDFs per page, checkpoints their checksums,
+then merges them into the source document. Page preparation shares the global worker
+and memory limits with OCR. Final assembly uses one worker and reads layers one at
+a time; it does not rasterize the book into memory. Memory admission includes the
+input and layer sizes, and sampled RSS monitoring remains in effect.
+
+Cancellation/restart retains completed layers. Resume with just
+`{"job_id": "export-..."}`; `pages` and `retry_failed` apply only to OCR jobs.
+**An interrupted final merge restarts from the beginning using the prepared layers.**
+It does not rerun OCR or regenerate completed layers. A separate atomic completion
+marker prevents partial files from being published. Resume checks snapshot/layer
+hashes and the PDF renderer version; a changed renderer requires a new export.
+Completed exports verify the output hash on resume. Keep the export directory to
+retain this ability; its original OCR job and model cache are no longer required.
+
+Unicode text uses PyMuPDF's bundled fonts and fallback support. Crop offsets and
+page rotation are handled when fitting text to saved OCR boxes. Unsupported text
+or a layout that fails extraction validation causes a reported failure. Selection
+positions approximate OCR bounding boxes; reading order and recognition accuracy
+remain those of the OCR engine. This is not tagged PDF or PDF/A generation.
+See [PyMuPDF TextWriter](https://pymupdf.readthedocs.io/en/latest/textwriter.html)
+for font and text-rendering behavior.
+
+Before publishing, export reopens the PDF and checks every page's count, geometry,
+whitespace-normalized extracted text, and rendered appearance at 36 DPI. This detects
+coarse visual changes, not every document feature or signature change; rewriting a
+digitally signed PDF does not preserve signature validity. Tests cover bookmarks,
+links, annotations, and form fields, but do not establish support for every PDF feature.
+
+Each layer has the ordinary OCR worker deadline. Assembly gets at least that deadline
+(normally ten minutes), extended by two seconds per document page up to one hour.
+Its output ceiling is the larger of 256 MiB or twice the combined input/layer size
+plus 64 MiB, capped at 32 GiB; POSIX also enforces this as a file-size limit. Available
+disk space is checked before snapshotting and assembly. A memory, disk, or timeout
+failure leaves checkpoints available for an explicit resume.
 
 To exercise installed engines on a generated English scan:
 
@@ -327,7 +391,7 @@ uv run --locked python script/audit_dependencies.py
 ```
 
 Unit/protocol tests cover synthetic PDFs, checkpoint recovery, concurrent resume,
-memory admission, and mocked OCR results; they do not require
+memory admission, searchable export, and mocked OCR results; they do not require
 model downloads, Tesseract, or a running Zotero. PDF tests are skipped if the PDF
 extra is absent; install all development requirements to run the complete suite.
 The explicit smoke script performs
