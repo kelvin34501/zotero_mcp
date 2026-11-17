@@ -32,8 +32,10 @@ def document(tmp_path):
 
 
 @pytest.fixture
-def service(document, tmp_path):
-    return PdfService([document.parent], tmp_path / "work")
+async def service(document, tmp_path):
+    instance = PdfService([document.parent], tmp_path / "work")
+    yield instance
+    await instance.close()
 
 
 async def test_inspect_extract_and_repair_preserve_input(service, document):
@@ -96,7 +98,7 @@ async def test_fifo_and_oversized_input_rejected(service, document, monkeypatch)
     from zotero_mcp import pdf
 
     monkeypatch.setattr(pdf, "MAX_INPUT_BYTES", 10)
-    with pytest.raises(PdfError, match="128 MiB"):
+    with pytest.raises(PdfError, match="input limit"):
         await service.run(str(document), "inspect", page=1, page_count=1)
     if os.name == "posix":
         fifo = document.parent / "pipe.pdf"
@@ -118,7 +120,7 @@ async def test_native_text_skips_ocr_and_results_are_paginated(service, document
     status = await wait_for_job(service, started["job_id"])
     assert status["state"] == "succeeded", status
     assert status["result"]["page_count"] == 2
-    assert "pages" not in service._jobs[started["job_id"]].result
+    assert "pages" not in status["result"]
     result = service.result(started["job_id"], 2, 0, 1)
     assert result["method"] == "native"
     assert "Second page" in result["blocks"][0]["text"]
@@ -129,8 +131,11 @@ async def test_native_text_skips_ocr_and_results_are_paginated(service, document
 
 async def test_cancellation_and_shutdown_release_jobs(service, document, monkeypatch):
     entered, stopped = asyncio.Event(), asyncio.Event()
+    worker = service._worker
 
     async def waiting_worker(*args):
+        if json.loads((args[0] / "request.json").read_text())["operation"] == "catalog":
+            return await worker(*args)
         entered.set()
         try:
             await asyncio.Event().wait()
@@ -145,7 +150,7 @@ async def test_cancellation_and_shutdown_release_jobs(service, document, monkeyp
     assert service._active == 0
     second = await service.start_ocr(str(document))
     await service.close()
-    assert service._jobs[second["job_id"]].task.done()
+    assert service.status(second["job_id"])["state"] in ("cancelled", "interrupted")
     assert service._active == 0
 
 
@@ -155,7 +160,7 @@ async def test_real_worker_timeout(service, document):
                                       page=1, page_count=1, dpi=150, force=False)
     status = await wait_for_job(service, started["job_id"])
     assert status["state"] == "failed"
-    assert status["error"] == "OCR timed out."
+    assert status["error"] == "OCR initialization timed out."
 
 
 async def test_queue_limit_and_unknown_job(service, document):
@@ -172,12 +177,12 @@ async def test_queue_limit_and_unknown_job(service, document):
 async def test_pdf_tools_annotations_and_schema(service, document):
     server = create_server(pdf=service)
     tools = {tool.name: tool for tool in await server.list_tools()}
-    assert len(tools) == 13
+    assert len(tools) == 15
     assert tools["pdf_inspect"].annotations.read_only_hint is True
     assert tools["pdf_repair"].annotations.read_only_hint is False
     assert tools["pdf_start_ocr"].annotations.open_world_hint is True
     for arguments in ({"path": str(document), "page": 0},
-                      {"path": str(document), "page_count": 11},
+                      {"path": str(document), "page_count": 10001},
                       {"path": str(document), "backend": "shell"},
                       {"path": str(document), "languages": "../../private"}):
         with pytest.raises(ToolError):
@@ -194,7 +199,7 @@ async def test_enabled_pdf_stdio_protocol(document, tmp_path):
     async with stdio_client(params) as (reader, writer):
         async with ClientSession(reader, writer) as session:
             await session.initialize()
-            assert len((await session.list_tools()).tools) == 13
+            assert len((await session.list_tools()).tools) == 15
             result = await session.call_tool("pdf_extract_text", {"path": str(document)})
             assert not result.is_error
             assert "Synthetic document" in str(result)
@@ -219,6 +224,16 @@ async def test_timeout_terminates_descendant_process(service, tmp_path, monkeypa
     assert started.exists()
     await asyncio.sleep(0.5)
     assert not escaped.exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Parent death detection is POSIX-specific")
+async def test_worker_exits_when_parent_is_gone():
+    # Isolated process group: the watchdog must never signal the pytest process group.
+    environment = dict(os.environ, ZOTERO_MCP_WORKER_PARENT="0")
+    child = await asyncio.create_subprocess_exec(sys.executable, "-c",
+        "from zotero_mcp.pdf_worker import _watch_parent; import time; _watch_parent(); time.sleep(30)",
+        env=environment, start_new_session=True)
+    assert await asyncio.wait_for(child.wait(), 5) == -9
 
 
 def test_tesseract_missing_binary_and_language(tmp_path, monkeypatch):

@@ -62,14 +62,19 @@ async def benchmark(args) -> dict:
                 record = {"sample": sample_number, "backend": backend, "state": status["state"],
                           "seconds": round(time.monotonic() - started, 3)}
                 if status["state"] == "succeeded":
-                    for metric in ("worker_peak_rss_mib", "child_peak_rss_mib"):
-                        if metric in status["result"]:
-                            record[metric] = status["result"][metric]
-                    artifact = json.loads(Path(status["result"]["output_path"]).read_text())
-                    actual = " ".join(block["text"] for block in artifact["pages"][0]["blocks"])
+                    blocks, offset = [], 0
+                    while True:
+                        result = service.result(job["job_id"], sample["page"], offset, 100)
+                        blocks.extend(result["blocks"])
+                        if result["next_start"] is None:
+                            break
+                        offset = result["next_start"]
+                    record.update(result["metrics"])
+                    actual = " ".join(block["text"] for block in blocks)
                     record["character_error_rate"] = character_error_rate(sample["text"], actual)
                 else:
-                    record["error"] = status.get("error", "Job did not succeed.")
+                    record["error"] = status.get("error") or next(
+                        (page["error"] for page in status["pages"] if page["error"]), "Job did not succeed.")
                 results.append(record)
     finally:
         await service.close()

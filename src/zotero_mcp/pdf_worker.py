@@ -10,10 +10,31 @@ import re
 import shutil
 import subprocess
 import sys
+import signal
+import threading
+import time
+
+from .ocr_engine import engine_identity
+from .ocr_state import PdfError, atomic_json, select_pages
 
 
 class ProcessingError(Exception):
     pass
+
+
+def _watch_parent():
+    """Do not leave a native OCR process tree behind after the MCP server crashes."""
+    expected = os.environ.get("ZOTERO_MCP_WORKER_PARENT")
+    if os.name != "posix" or not expected or not expected.isdigit():
+        return
+    def watch():
+        while True:
+            if os.getppid() != int(expected):
+                if os.getpgrp() == os.getpid():
+                    os.killpg(os.getpid(), signal.SIGKILL)
+                os._exit(1)
+            time.sleep(0.1)
+    threading.Thread(target=watch, daemon=True).start()
 
 
 def _render(page, dpi: int):
@@ -64,7 +85,7 @@ def _rapid_engine(model_directory: Path):
     except ImportError:
         raise ProcessingError("RapidOCR is unavailable; install the ocr extra.") from None
     return RapidOCR(params={"Global.model_root_dir": str(model_directory),
-                            "EngineConfig.onnxruntime.intra_op_num_threads": 2,
+                            "EngineConfig.onnxruntime.intra_op_num_threads": 1,
                             "EngineConfig.onnxruntime.inter_op_num_threads": 1})
 
 
@@ -107,7 +128,7 @@ def _ocr(document, directory: Path, request: dict) -> dict:
                 blocks = _tesseract(image, request["languages"], dpi)
             else:
                 if engine is None:
-                    engine = _rapid_engine(directory.parent / "model")
+                    engine = _rapid_engine(Path(request.get("model_root", directory.parent / "model")))
                 blocks = _rapid(engine, image)
             # Raster coordinates are rotated; native PDF text uses unrotated coordinates.
             import pymupdf
@@ -138,15 +159,31 @@ def process(directory: Path, request: dict) -> dict:
     # MuPDF diagnostics can contain document data; subprocess streams are discarded.
     pymupdf.TOOLS.mupdf_display_errors(False)
     pymupdf.TOOLS.mupdf_display_warnings(False)
-    with pymupdf.open(directory / "input.pdf") as document:
+    operation = request["operation"]
+    if operation == "identity":
+        return {"identity": engine_identity(request["backend"], request["languages"],
+                 Path(request["model_root"]), prepare=request.get("prepare", False))}
+    if operation == "ocr_page":
+        actual = engine_identity(request["backend"], request["languages"], Path(request["model_root"]))
+        if actual != request["identity"]:
+            raise ProcessingError("OCR engine or models changed; create a new job.")
+    source = directory.parent / "input.pdf" if operation == "ocr_page" else directory / "input.pdf"
+    with pymupdf.open(source) as document:
         if not document.is_pdf:
             raise ProcessingError("Input is not a PDF.")
         if document.needs_pass:
             raise ProcessingError("Encrypted PDFs requiring a password are not supported yet.")
         if len(document) == 0 or len(document) > 10000:
             raise ProcessingError("PDF must contain between 1 and 10000 pages.")
-        operation = request["operation"]
         common = {"source_sha256": request["source_sha256"], "total_pages": len(document)}
+        if operation == "catalog":
+            selected = select_pages(len(document), request.get("pages"), request.get("page"), request.get("page_count"))
+            geometry = {}
+            for number in selected:
+                rect = document[number - 1].rect
+                pixels = rect.width * rect.height * (request["dpi"] / 72) ** 2
+                geometry[str(number)] = math.ceil(pixels) if math.isfinite(pixels) and pixels >= 0 else 10**15
+            return {**common, "page_pixels": geometry}
         if operation == "inspect":
             first = request["page"] - 1
             if first >= len(document):
@@ -182,13 +219,19 @@ def process(directory: Path, request: dict) -> dict:
             return {**common, "output_path": str(output), "validated_pages": len(document),
                     "validation_dpi": 36, "repaired_on_open": document.is_repaired,
                     "original_preserved": True}
-        if operation == "ocr":
-            return {**common, **_ocr(document, directory, request)}
+        if operation in ("ocr", "ocr_page"):
+            result = {**common, **_ocr(document, directory, request)}
+            if operation == "ocr_page":
+                actual = engine_identity(request["backend"], request["languages"], Path(request["model_root"]))
+                if actual != request["identity"]:
+                    raise ProcessingError("OCR engine or models changed while processing the page.")
+            return result
         raise ProcessingError("Unsupported PDF operation.")
 
 
 def main() -> None:
     os.umask(0o077)
+    _watch_parent()
     directory = Path(sys.argv[1])
     try:
         if os.name == "posix":
@@ -204,15 +247,13 @@ def main() -> None:
         payload = json.dumps(result, ensure_ascii=False)
         if len(payload.encode("utf-8")) > 8 * 1024 * 1024:
             raise ProcessingError("PDF result exceeds the 8 MiB limit; request fewer pages.")
-    except ProcessingError as error:
+    except (ProcessingError, PdfError) as error:
         payload = json.dumps({"error": str(error)})
     except subprocess.TimeoutExpired:
         payload = json.dumps({"error": "OCR page timed out."})
     except Exception:
         payload = json.dumps({"error": "Cannot process PDF; check input validity and engine installation."})
-    temporary = directory / "result.partial"
-    temporary.write_text(payload, encoding="utf-8")
-    temporary.replace(directory / "result.json")
+    atomic_json(directory / "result.json", json.loads(payload))
 
 
 if __name__ == "__main__":

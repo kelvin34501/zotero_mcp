@@ -134,26 +134,46 @@ def _register_pdf_tools(server: MCPServer, pdf: PdfService) -> None:
     @server.tool(annotations=ocr)
     async def pdf_start_ocr(path: FilePath, backend: Literal["tesseract", "rapidocr"] = "tesseract",
                             languages: Annotated[str, Field(pattern=r"^[A-Za-z0-9_]+(?:\+[A-Za-z0-9_]+)*$", max_length=100)] | None = None,
-                            page: Page = 1,
-                            page_count: Annotated[int, Field(ge=1, le=10, strict=True)] = 1,
+                            page: Page | None = None,
+                            page_count: Annotated[int, Field(ge=1, le=10000, strict=True)] | None = None,
+                            pages: Annotated[str, Field(min_length=1, max_length=4096)] | None = None,
                             dpi: Annotated[int, Field(ge=72, le=400, strict=True)] = 300,
                             force: bool = False) -> dict[str, Any]:
         """Start local OCR returning a job ID. Produces text/coordinates, not a searchable PDF.
         Tesseract takes installed languages (default eng); RapidOCR defaults to languages='auto'
         and may download public model files on first use. Documents stay local.
         Pages with native text are skipped unless force=True; mixed pages may require force.
+        Select pages='1,3-6,12' or 'all', or use page/page_count. Omission selects page 1.
+        Completed pages are checkpointed and remain readable after cancellation or restart.
         """
         selected_languages = languages or ("auto" if backend == "rapidocr" else "eng")
         return await _read(pdf.start_ocr(path, backend=backend, languages=selected_languages, page=page,
-                                        page_count=page_count, dpi=dpi, force=force))
+                                        page_count=page_count, pages=pages, dpi=dpi, force=force))
 
     @server.tool(annotations=reads)
-    async def pdf_job_status(job_id: JobId) -> dict[str, Any]:
-        """Get queued/running/succeeded/failed/cancelled state and output artifact path."""
+    async def pdf_job_status(job_id: JobId, start: Start = 0, limit: Limit = 25) -> dict[str, Any]:
+        """Get persistent job progress and paginated page states. Follow next_start.
+        partial means some pages failed; interrupted/cancelled jobs can be resumed.
+        """
         try:
-            return pdf.status(job_id)
+            return pdf.status(job_id, start, limit)
         except PdfError as error:
             raise ToolError(str(error)) from None
+
+    @server.tool(annotations=reads)
+    async def pdf_list_jobs(start: Start = 0, limit: Limit = 25) -> dict[str, Any]:
+        """Discover saved OCR jobs after reconnecting, with summary counts and pagination."""
+        return pdf.list_jobs(start, limit)
+
+    @server.tool(annotations=ocr)
+    async def pdf_resume_job(job_id: JobId,
+                              pages: Annotated[str, Field(min_length=1, max_length=4096)] | None = None,
+                              retry_failed: bool = False) -> dict[str, Any]:
+        """Resume unfinished pages using the saved snapshot and unchanged settings/engine/models.
+        Optionally select original job pages ('1,3-6'); completed pages are reused.
+        Failed pages require retry_failed=true. Each page is limited to three attempts.
+        """
+        return await _read(pdf.resume(job_id, pages=pages, retry_failed=retry_failed))
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False,
                                             idempotent_hint=True, open_world_hint=False))
@@ -164,7 +184,7 @@ def _register_pdf_tools(server: MCPServer, pdf: PdfService) -> None:
     @server.tool(annotations=reads)
     async def pdf_ocr_result(job_id: JobId, page: Page = 1, start: Start = 0,
                              limit: Limit = 25) -> dict[str, Any]:
-        """Read OCR blocks with bounding boxes and confidence. Follow next_start within a page.
+        """Read a completed page, even while other pages run. Follow next_start within a page.
         Coordinates are unrotated PDF points (72/inch), origin top-left. Native text has null confidence.
         """
         try:
@@ -179,9 +199,13 @@ def main() -> None:
                         help="Enable PDF tools for this local/shared directory; repeat for multiple roots.")
     parser.add_argument("--work-dir", type=Path, default=Path.cwd() / "tmp" / "pdf",
                         help="Private processing directory (default: ./tmp/pdf).")
+    parser.add_argument("--ocr-workers", type=int, default=2, help="Maximum concurrent page workers (1–16).")
+    parser.add_argument("--ocr-memory-mib", type=int, default=2048, help="Total worker memory admission budget in MiB.")
+    parser.add_argument("--max-input-mib", type=int, default=128, help="Maximum PDF input size in MiB.")
     args = parser.parse_args()
     try:
-        pdf = PdfService(args.file_root, args.work_dir) if args.file_root else None
+        pdf = PdfService(args.file_root, args.work_dir, max_workers=args.ocr_workers,
+                         memory_mib=args.ocr_memory_mib, max_input_mib=args.max_input_mib) if args.file_root else None
     except (ValueError, OSError):
-        parser.error("File roots and work directory must be accessible directories.")
+        parser.error("Check file roots/work directory, worker count (1–16), memory budget (>=256 MiB), and input limit (1–16384 MiB).")
     create_server(pdf=pdf).run(transport="stdio")
