@@ -421,6 +421,11 @@ item-key arrays. Patching either array replaces the array. Use the membership to
 to preserve other memberships. Collection removal and permanent item deletion are
 not exposed.
 
+Membership changes use one item read, one collection read, and a version-guarded
+PATCH. Field/creator schemas used for metadata edits are cached in memory for five
+minutes, keyed by server ID and item type (at most 128 entries). Object versions
+and file hashes are always read for the relevant write preflight; they are not cached.
+
 ### Attachment workflows
 
 Import takes a configured local PDF path, optional parent key, title, bare `.pdf`
@@ -434,10 +439,19 @@ supported. PDF snapshots follow `--max-input-mib`; Zotero uploads must also be u
 Zotero itself may buffer received bytes, so the MCP worker budget does not bound
 the desktop application's memory use.
 
-Each workflow returns a `transfer-...` ID, attachment key, phase and state. It can
-stop with `needs_authorization` after consuming a one-use grant. Authorize explicitly,
-then call `zotero_resume_transfer`; it reuses the item and private snapshot. Transfer
-records live under the work directory, while temporary upload credentials live only
+Import and replacement return a `transfer-...` ID, attachment key, phase and state
+after snapshot preparation and PDF validation. The remaining API/upload work runs
+in the background. Poll `zotero_transfer_status` for `active`, `state`, `phase`,
+`bytes_sent`, and `total_bytes`; only `state: "succeeded"` confirms completion.
+Bytes count upload progress, not successful registration. During upload the byte
+counter is in memory; resuming an interrupted upload restarts that phase at zero.
+A transfer can stop with `needs_authorization` after consuming a one-use grant. Authorize explicitly,
+then call `zotero_resume_transfer`; it returns immediately and reuses the item and
+private snapshot in the background. Resuming an active transfer returns its status
+without starting another upload. Up to eight transfers/PDF operations share the
+existing admission limit. Shutdown cancels active transfers and saves an uncertain
+state for explicit resume; reopening the server does not automatically retry writes.
+Transfer records live under the work directory, while temporary upload credentials live only
 in `credential/` and are removed after completion. Expired tokens restart upload
 authorization. Snapshot changes are rejected. A lost registration response is
 reconciled against the attachment's stored hash before another upload is attempted.
@@ -512,6 +526,11 @@ API references: [Zotero local API](https://www.zotero.org/support/dev/web_api/v3
   30 seconds, except authorization and raw uploads as described above. Each local
   adapter admits four concurrent requests. Public requests admit three and pace
   requests per host (at least 3.1 seconds for arXiv, 1.1 seconds for other hosts).
+- For local HTTP/1.0 JSON without response framing, the client signals request EOF
+  only after a complete JSON object/array has arrived, avoiding Zotero's delayed
+  connection close. It still reads to response EOF, enforces byte/time limits, and
+  rejects trailing invalid data. Slow/incomplete bodies do not trigger the signal.
+  Other responses and transports without socket access retain ordinary HTTP reads.
 - Upstream JSON is limited to 2 MiB, including bodies without a Content-Length.
   Compressed responses are rejected. Full-text output is capped at 50,000 characters
   per call; pagination does not bypass the upstream 2 MiB limit.
