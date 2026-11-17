@@ -1,4 +1,5 @@
 import sys
+from pathlib import Path
 
 import httpx
 import pytest
@@ -49,8 +50,11 @@ async def test_extended_tool_annotations_validation_and_write_flow(tmp_path):
 
 
 async def test_all_flags_real_stdio_discovery_without_authentication(tmp_path):
+    # Use this checkout even when the child starts outside the repository.
+    src = str(Path(__file__).resolve().parents[1] / "src")
     params = StdioServerParameters(command=sys.executable, args=["-m", "zotero_mcp", "--file-root", str(tmp_path),
-        "--work-dir", str(tmp_path / "work"), "--enable-writes", "--enable-metadata", "--enable-downloads"])
+        "--work-dir", str(tmp_path / "work"), "--enable-writes", "--enable-metadata", "--enable-downloads"],
+        env={"PYTHONPATH": src}, cwd=str(tmp_path))
     async with stdio_client(params) as (reader, writer):
         async with ClientSession(reader, writer) as session:
             await session.initialize()
