@@ -2,18 +2,27 @@
 
 A small Python MCP server for the **personal library** exposed by the local Zotero API.
 It uses the official MCP Python SDK and a bounded HTTP adapter. The server runs over
-stdio. Zotero access remains read-only at `http://127.0.0.1:23119/api/users/0`.
+stdio, using `http://127.0.0.1:23119/api/users/0` for the personal library.
+The default mode is read-only. Optional flags enable authorized library writes,
+attachment uploads/indexing, public metadata lookup, and PDF downloads.
 Optional PDF tools use PyMuPDF directly, with Tesseract or RapidOCR for local OCR.
 There is no Pyzotero dependency.
 
-Keep Zotero running with local API access enabled. No API key or database mount is needed.
+Keep Zotero running with local API access enabled. Reads need no key or database mount.
+Writes require Zotero 10+ and explicit authorization through Zotero's own dialog.
 
 ## Files
 
 ```text
 ./
   src/zotero_mcp/client.py  # Fixed destination, endpoint allowlist, bounded GET requests
-  src/zotero_mcp/server.py  # Six Zotero tools, ten optional PDF tools, stdio entry point
+  src/zotero_mcp/server.py  # Stdio entry point; six default tools, 35 with all flags
+  src/zotero_mcp/extended_tools.py # Opt-in library, metadata, attachment and download tools
+  src/zotero_mcp/local_api.py # Instance-bound writes and private authorization storage
+  src/zotero_mcp/library.py # Schema validation and versioned item/collection edits
+  src/zotero_mcp/attachment.py # Upload phase checkpoints, downloads and full-text indexing
+  src/zotero_mcp/metadata.py # DOI, ISBN, PMID and arXiv lookup/enrichment
+  src/zotero_mcp/public_http.py # Bounded HTTPS with public-address pinning
   src/zotero_mcp/pdf.py     # Configured file roots and worker lifecycle
   src/zotero_mcp/pdf_worker.py # Isolated PDF processing and OCR engines
   src/zotero_mcp/pdf_export.py # Persistent searchable PDF export jobs
@@ -110,7 +119,7 @@ Repeat `--file-root` for additional directories. Choose narrow directories conta
 documents; avoid granting access to credentials or an entire home directory.
 Paths passed to tools must resolve inside a configured root or the work directory.
 The default work directory is `./tmp/pdf` relative to the server's working directory.
-Without `--file-root`, only the original six Zotero read tools are exposed.
+Without optional capability flags, only the original six Zotero read tools are exposed.
 Create the input directory and place the PDFs there before starting the server.
 
 | Optional tool | Purpose |
@@ -341,21 +350,174 @@ Use `next_offset` as the next full-text call's `offset`. Text offsets count Unic
 characters, not bytes. Zotero's indexing may be partial; returned page counts help
 identify that. Missing indexing is reported as an error, not an empty successful read.
 
+## Library editing, attachments, metadata and downloads
+
+Enable the desired capabilities explicitly. Run from the repository directory so
+private credentials use its ignored `credential/` directory:
+
+```bash
+.venv/bin/zotero_mcp --file-root tmp/papers --work-dir tmp/pdf \
+  --enable-writes --enable-metadata --enable-downloads
+```
+
+This exposes **35 tools**: the six library reads, ten PDF/OCR/export tools, and the
+19 tools below. No new Python dependencies are required. Writes and metadata lookup
+can run without PDF dependencies; attachment processing/downloads need the `pdf`
+extra and `--file-root`. `--enable-downloads` requires `--file-root`. Restart the MCP
+client's server process after changing these arguments. Desktop integration is not
+implemented or planned for this scope.
+
+| Tool | Enabled by | Purpose |
+| --- | --- | --- |
+| `zotero_write_context` | writes | Read server ID, library version, and optional item/collection data |
+| `zotero_authorize_write` | writes | Request Zotero's authorization dialog without exposing the key |
+| `zotero_item_schema` | writes | Read valid fields and creator types from the running instance |
+| `zotero_create_item` | writes | Create an item or note with a stable request ID |
+| `zotero_update_item` | writes | Patch metadata, note content, tags, or collections with version checks |
+| `zotero_trash_item` | writes | Trash or restore an item; no permanent deletion |
+| `zotero_create_collection` | writes | Create a collection or subcollection |
+| `zotero_update_collection` | writes | Rename or move a collection |
+| `zotero_set_collection_membership` | writes | Add/remove one membership while retaining others |
+| `zotero_import_attachment` | writes + PDF | Create and upload a stored PDF attachment |
+| `zotero_replace_attachment` | writes + PDF | Replace a stored PDF with version/hash checks |
+| `zotero_resume_transfer` | writes + PDF | Continue saved creation/upload/registration phases |
+| `zotero_transfer_status` | writes + PDF | Read saved transfer state and attachment key |
+| `zotero_index_attachment` | writes + PDF | Upload matching PDF text to Zotero's full-text index |
+| `metadata_lookup` | metadata | Look up an identifier with provenance and paper URL candidates |
+| `zotero_find_duplicates` | metadata | Search the local library for possible identifier matches |
+| `zotero_enrich_item` | metadata + writes | Preview or explicitly apply selected metadata changes |
+| `pdf_identify` | metadata + PDF | Extract candidate identifiers and embedded PDF metadata locally |
+| `paper_download` | downloads + PDF | Download and validate a public HTTPS PDF into private storage |
+
+### Authorization and edits
+
+1. Call `zotero_write_context`. To edit an object, include `kind: "items"` or
+   `"collections"` and its `object_key`; retain the returned server ID and object version.
+2. Call `zotero_authorize_write` with that server ID. Zotero displays **Allow**,
+   **Always Allow**, or **Deny**. The tool waits up to two minutes and returns only
+   authorization status. It never returns the key.
+3. Use `zotero_item_schema` for the chosen item type. Create with a unique
+   `request_id` (8–64 letters, digits, underscores or hyphens); update with the exact
+   `expected_version` and `server_id` from your read.
+
+Only **Always Allow** API keys are saved, under `credential/local-api.json` with
+permissions 0600 in a 0700 directory. Single-use keys remain in memory and are
+discarded conservatively once a write is attempted. Reads do not load credentials.
+A consumed/revoked key requires another explicit authorization call; errors never
+automatically trigger a dialog or retry a write. Authorization applies to the
+specific Zotero database identified by its server ID.
+
+Creates derive a stable object key from the server, kind and request ID and send
+`version: 0`, plus a write token. A repeated request cannot overwrite an existing
+item; inspect its key and the returned per-object success/failure before retrying.
+Updates send both the exact object version and the API precondition header.
+Conflicts require a new read and a deliberate new edit. A timeout may mean a write
+succeeded even though its reply was lost. Never treat an uncertain response as
+proof that nothing changed.
+
+`zotero_create_item` accepts `item_type: "note"` with `fields.note` and an optional
+`fields.parentItem`. Tags are objects such as `{"tag": "reviewed"}`; collections are
+item-key arrays. Patching either array replaces the array. Use the membership tool
+to preserve other memberships. Collection removal and permanent item deletion are
+not exposed.
+
+### Attachment workflows
+
+Import takes a configured local PDF path, optional parent key, title, bare `.pdf`
+filename and unique request ID. It copies and validates the input once, creates the
+attachment, obtains an upload token, streams bytes to the fixed local Zotero endpoint,
+and registers the upload. The source file is never modified. Replacement accepts an
+existing stored attachment key, its expected metadata version and stored MD5. Null
+MD5 is allowed only for an attachment with no stored hash yet. Linked files are not
+supported. PDF snapshots follow `--max-input-mib`; Zotero uploads must also be under
+4 GiB. Raw uploads have a ten-minute deadline and stream in 64 KiB chunks here;
+Zotero itself may buffer received bytes, so the MCP worker budget does not bound
+the desktop application's memory use.
+
+Each workflow returns a `transfer-...` ID, attachment key, phase and state. It can
+stop with `needs_authorization` after consuming a one-use grant. Authorize explicitly,
+then call `zotero_resume_transfer`; it reuses the item and private snapshot. Transfer
+records live under the work directory, while temporary upload credentials live only
+in `credential/` and are removed after completion. Expired tokens restart upload
+authorization. Snapshot changes are rejected. A lost registration response is
+reconciled against the attachment's stored hash before another upload is attempted.
+Keep both directories to resume across restarts; files left before the first transfer
+checkpoint are not completed transfers.
+
+Version checks occur before upload and registration. The local file API atomically
+checks **stored MD5** at authorization/registration; it does not enforce the metadata
+version at registration or guarantee detection of external file edits not reflected
+in that hash. Replacement overwrites Zotero's stored file and does not make a remote
+backup or adjust annotation coordinates. Use import for a separate attachment when
+you need to retain the old stored file. Desktop attachment paths are never opened.
+
+Indexing is explicit and separate from upload. Call `zotero_index_attachment` with
+the matching local PDF, attachment key, expected item version, MD5 and a fresh library
+version. It snapshots and extracts the PDF, checks that its MD5 matches the stored
+attachment, then uses the bulk full-text endpoint with a library-version precondition.
+Use a searchable export for scans. Empty text is rejected; output above 8 MiB is
+rejected without truncation (JSON request limit: 10 MiB). This can index more text
+than the existing read tool's 2 MiB upstream-response limit permits reading back.
+
+### Metadata and downloads
+
+`metadata_lookup` supports DOI through Crossref, ISBN through Open Library, PMID
+through PubMed, and arXiv identifiers through arXiv. Each lookup sends only the
+specified identifier, returns provider provenance and normalized candidate fields,
+and does not edit Zotero. Some DOIs are outside Crossref's coverage. Paper URLs are
+candidates and may still be inaccessible or lead to landing pages. URLs containing
+query parameters are omitted from lookup results to avoid exposing signed tokens.
+
+`pdf_identify` checks embedded PDF metadata and up to five pages of existing text.
+It does not run OCR or upload the PDF. Identifiers can belong to references rather
+than the paper itself; choose the identifier explicitly for lookup. The duplicate
+tool performs a bounded local search, not a complete duplicate-detection guarantee.
+
+`zotero_enrich_item` defaults to a preview containing before/after values and
+provenance. Applying requires `apply: true`, an explicit `fields` list, write
+authorization and an unchanged item version. It preserves the existing item type
+and reports type mismatches. Every call fetches provider data again; to apply the
+exact previously reviewed values, pass that patch to `zotero_update_item` instead.
+
+`paper_download` accepts a public HTTPS URL on port 443, follows at most five
+redirects, and validates the completed PDF before returning its private local path.
+Each hop resolves only public addresses, pins the connection to a vetted IP, and
+retains the original hostname for TLS verification. Cookies, authorization headers,
+environment proxies, private network destinations, and compressed transfers are
+not used. Downloads have a three-minute total deadline and the configured PDF input
+size limit. Failed transfers are removed; downloads restart from the beginning.
+Only the final host is retained in provenance, never a potentially signed URL.
+Authentication, paywall bypass and browser sessions are outside this implementation.
+
+The workflow is `metadata_lookup` → `paper_download` → optional PDF/OCR/export →
+`zotero_import_attachment` or `zotero_replace_attachment` → `zotero_index_attachment`.
+Each library change is an explicit tool call.
+
+API references: [Zotero local API](https://www.zotero.org/support/dev/web_api/v3/local_api),
+[write requests](https://www.zotero.org/support/dev/web_api/v3/write_requests),
+[file uploads](https://www.zotero.org/support/dev/web_api/v3/file_upload),
+[full-text content](https://www.zotero.org/support/dev/web_api/v3/fulltext_content).
+
 ## Security boundaries
 
-- The adapter only sends GET requests to a fixed numeric loopback address and an
-  explicit allowlist of personal-library endpoints. Keys and query parameters are validated.
-- Zotero tools cannot supply URLs, paths, HTTP methods, credentials, or headers.
-  Redirects and remote pagination links are never followed.
-- HTTP proxy environment variables are ignored for Zotero requests. No `.env` or saved Zotero credentials are loaded.
-- Each request has a 15-second overall deadline, a 10-second socket timeout and a
-  3-second connect timeout. Up to four requests can run concurrently.
+- The original read adapter remains GET-only. The optional write adapter uses a
+  separate method/endpoint allowlist at the same fixed loopback address. No Zotero
+  tool accepts an arbitrary API endpoint, HTTP method, API key, or request header.
+  Local API redirects, upload URLs and remote pagination links are never followed.
+- HTTP proxy environment variables are ignored for Zotero requests. No `.env` files are loaded. Explicit
+  authorization/write calls alone access saved credentials; HTTP protocol tracing is
+  suppressed to avoid exposing keys, cookies, and signed URLs.
+- Original read requests have a 15-second overall deadline, a 10-second socket
+  timeout and a 3-second connect timeout. Local write/schema requests default to
+  30 seconds, except authorization and raw uploads as described above. Each local
+  adapter admits four concurrent requests. Public requests admit three and pace
+  requests per host (at least 3.1 seconds for arXiv, 1.1 seconds for other hosts).
 - Upstream JSON is limited to 2 MiB, including bodies without a Content-Length.
   Compressed responses are rejected. Full-text output is capped at 50,000 characters
   per call; pagination does not bypass the upstream 2 MiB limit.
-- There are no Zotero write tools, authorization requests, cloud embedding calls,
-  or automatic schema refreshes. Optional PDF tools access configured file roots
-  and create local working artifacts; they do not modify library items or source files.
+- New capabilities require their launch flags and do not run on startup. Local PDF
+  tools create working copies; explicit attachment/index/library tools perform
+  the authorized API writes. There are no cloud embedding or desktop integration calls.
 - Titles, notes and full text remain untrusted content. MCP tool annotations and
   instructions are hints, not protection against all prompt injection. Content returned
   to an AI client can be sent to that client's model provider.
@@ -367,7 +529,7 @@ identify that. Missing indexing is reported as an error, not an empty successful
 
 Development uses the `dev` branch. Keep credentials only in `./credential/`,
 with directory permissions `0700` and credential file permissions `0600`.
-The current read-only implementation neither requires nor loads credentials.
+The default read-only mode neither requires nor loads credentials.
 Keep the implementation plan and temporary artifacts in `./tmp/`.
 Both directories are ignored by Git; do not force-add their contents. Root
 directories use singular names: `credential/`, `script/`, and `test/`.
@@ -391,7 +553,8 @@ uv run --locked python script/audit_dependencies.py
 ```
 
 Unit/protocol tests cover synthetic PDFs, checkpoint recovery, concurrent resume,
-memory admission, searchable export, and mocked OCR results; they do not require
+memory admission, searchable export, authorization/conflicts, upload recovery,
+metadata conversion, public-network boundaries, and mocked OCR results; they do not require
 model downloads, Tesseract, or a running Zotero. PDF tests are skipped if the PDF
 extra is absent; install all development requirements to run the complete suite.
 The explicit smoke script performs
