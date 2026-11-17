@@ -46,6 +46,18 @@ class AttachmentService:
     def __init__(self, pdf, library: LibraryService | None, http):
         self.pdf, self.library, self.http = pdf, library, http
         self.active = set()
+        self._tasks = {}
+        self._errors = {}
+        self._progress = {}
+        self._closed = False
+
+    async def close(self):
+        """Stop active transfers before the PDF workspace lock is released."""
+        self._closed = True
+        tasks = list(self._tasks.values())
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
     async def download(self, url):
         self.pdf._claim_workspace()
@@ -111,14 +123,29 @@ class AttachmentService:
 
     def status(self, transfer_id):
         transfer = self.load(transfer_id)
-        return {"transfer_id": transfer_id, "state": transfer.state, "phase": transfer.phase,
+        active = transfer_id in self.active and transfer.state == "pending"
+        state, error = transfer.state, transfer.error
+        if transfer_id in self._errors:
+            state, error = "uncertain", self._errors[transfer_id]
+        elif state == "pending" and not active:
+            state, error = "uncertain", "Transfer is not running; inspect or explicitly resume its saved phase."
+        try:
+            total = (self.directory(transfer_id) / "input.pdf").stat().st_size
+        except OSError:
+            total = None
+        sent = (total if transfer.phase in ("register", "complete") else
+                self._progress.get(transfer_id, 0))
+        return {"transfer_id": transfer_id, "state": state, "phase": transfer.phase,
                 "attachment_key": transfer.attachment_key, "server_id": transfer.server_id,
                 "version": transfer.expected_version, "source_sha256": transfer.source_sha256,
-                "md5": transfer.md5, "error": transfer.error, "index_updated": False,
-                "active": transfer_id in self.active and transfer.state == "pending"}
+                "md5": transfer.md5, "error": error, "index_updated": False,
+                "active": active, "bytes_sent": sent, "total_bytes": total}
 
     async def start(self, path, server_id, request_id, *, filename="paper.pdf", title="PDF",
-                    parent_key=None, attachment_key=None, expected_version=None, expected_md5=None):
+                    parent_key=None, attachment_key=None, expected_version=None, expected_md5=None,
+                    background=False):
+        if self._closed:
+            raise ApiError("Attachment service has closed; reconnect to the server.")
         self.pdf._claim_workspace()
         if self.pdf._active >= 8:
             raise PdfError("PDF queue is full.")
@@ -162,7 +189,7 @@ class AttachmentService:
         finally:
             lock.close()
             self.pdf._active -= 1
-        return await self.resume(transfer_id)
+        return await self.resume(transfer_id, background=background)
 
     async def target(self, transfer):
         current = await self.library.checked("items", transfer.attachment_key, transfer.server_id, transfer.expected_version)
@@ -173,14 +200,64 @@ class AttachmentService:
             raise ApiError("Attachment hash changed; refresh before replacement.", status=412)
         return current
 
-    async def resume(self, transfer_id):
+    async def resume(self, transfer_id, *, background=False):
+        if self._closed:
+            raise ApiError("Attachment service has closed; reconnect to the server.")
         self.pdf._claim_workspace()
+        if transfer_id in self.active:
+            return self.status(transfer_id)
         if self.pdf._active >= 8:
             raise PdfError("PDF queue is full.")
         directory = self.directory(transfer_id)
         lock = FileLock(directory / ".transfer.lock")
+        try:
+            transfer = self.load(transfer_id)
+            if transfer.phase == "complete":
+                lock.close()
+                return self.status(transfer_id)
+            transfer.state, transfer.error = "pending", None
+            self.save(transfer)
+        except BaseException:
+            lock.close()
+            raise
+        self._errors.pop(transfer_id, None)
         self.pdf._active += 1
         self.active.add(transfer_id)
+        task = asyncio.create_task(self._resume(transfer_id))
+        self._tasks[transfer_id] = task
+        task.add_done_callback(lambda done: self._finished(transfer_id, lock, done))
+        if background:
+            return self.status(transfer_id)
+        return await task
+
+    def _finished(self, transfer_id, lock, task):
+        # A task cancelled before its first instruction never enters the worker's
+        # try/finally. Own locks/admission here, and always retrieve its exception.
+        error = None
+        if task.cancelled():
+            error = "Transfer interrupted; inspect or explicitly resume its saved phase."
+        elif task.exception() is not None:
+            error = "Transfer stopped unexpectedly; inspect or explicitly resume its saved phase."
+        try:
+            if error:
+                self._errors[transfer_id] = error
+                transfer = self.load(transfer_id)
+                if transfer.phase != "complete":
+                    transfer.state, transfer.error = "uncertain", error
+                    self.save(transfer)
+                self._errors.pop(transfer_id, None)
+        except Exception:
+            # No raw exception, request, path, or credential is logged by a task callback.
+            self._errors[transfer_id] = error or "Cannot save transfer state; inspect before resuming."
+        finally:
+            lock.close()
+            self.active.discard(transfer_id)
+            self._tasks.pop(transfer_id, None)
+            self._progress.pop(transfer_id, None)
+            self.pdf._active -= 1
+
+    async def _resume(self, transfer_id):
+        directory = self.directory(transfer_id)
         transfer = None
         try:
             transfer = self.load(transfer_id)
@@ -189,8 +266,6 @@ class AttachmentService:
             api = self.library.api
             if transfer.phase == "complete":
                 return self.status(transfer_id)
-            transfer.state, transfer.error = "pending", None
-            self.save(transfer)
             fields = {"title": transfer.title, "filename": transfer.filename, "contentType": "application/pdf",
                       "linkMode": "imported_file", "tags": [], "collections": [], "relations": {}}
             if transfer.parent_key:
@@ -258,10 +333,12 @@ class AttachmentService:
                 transfer.phase = "upload"
                 self.save(transfer)
             if transfer.phase == "upload":
+                self._progress[transfer_id] = 0
                 async def chunks():
                     with (directory / "input.pdf").open("rb") as incoming:
                         while chunk := await asyncio.to_thread(incoming.read, 65536):
                             yield chunk
+                            self._progress[transfer_id] += len(chunk)
                 await api.request("POST", "/api/local/uploads/" + secret["key"], content=chunks(), timeout=600,
                                   headers={"Content-Type": "application/pdf",
                                            "Content-Length": str((directory / "input.pdf").stat().st_size)})
@@ -294,10 +371,6 @@ class AttachmentService:
                 transfer.error = "Upload token was rejected or expired; resume to request a new upload token."
             self.save(transfer)
             return self.status(transfer_id)
-        finally:
-            lock.close()
-            self.active.discard(transfer_id)
-            self.pdf._active -= 1
 
     async def index(self, path, object_key, server_id, expected_version, expected_md5, expected_library_version):
         # Snapshot + engine extraction are isolated and bounded like ordinary PDF operations.

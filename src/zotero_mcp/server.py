@@ -36,8 +36,12 @@ def create_server(client: ZoteroClient | None = None, pdf: PdfService | None = N
         try:
             yield {}
         finally:
-            if pdf is not None:
-                await pdf.close()
+            try:
+                if attachments is not None:
+                    await attachments.close()
+            finally:
+                if pdf is not None:
+                    await pdf.close()
 
     server = MCPServer(
         "zotero_mcp",

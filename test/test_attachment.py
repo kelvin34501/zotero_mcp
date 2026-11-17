@@ -1,3 +1,4 @@
+import asyncio
 import json
 from pathlib import Path
 import stat
@@ -29,6 +30,7 @@ async def setup(tmp_path):
     api = LocalAPI(tmp_path / "credential", transport=httpx.MockTransport(fake))
     service = AttachmentService(pdf, LibraryService(api), PublicHTTP())
     yield fake, api, service, path
+    await service.close()
     await pdf.close()
 
 
@@ -51,6 +53,101 @@ async def test_import_uploads_exact_snapshot_without_remote_url_or_secret_leak(s
         assert fake.secret not in artifact.read_text()
         assert fake.upload_key not in artifact.read_text()
     assert fake.secret not in json.dumps(result) and fake.upload_key not in json.dumps(result)
+
+
+async def test_background_import_returns_before_upload_and_reports_progress(setup):
+    fake, api, service, path = setup
+    await api.authorize(fake.server_id)
+    reached, release = asyncio.Event(), asyncio.Event()
+    async def delayed(request):
+        if request.url.path.startswith("/api/local/uploads/"):
+            reached.set()
+            await release.wait()
+        return await fake(request)
+    api.transport = httpx.MockTransport(delayed)
+    result = await service.start(str(path), fake.server_id, "background-import", background=True)
+    transfer_id = result["transfer_id"]
+    assert result["state"] == "pending" and result["active"]
+    assert result["phase"] == "create" and result["bytes_sent"] == 0
+    task = service._tasks[transfer_id]
+    await asyncio.wait_for(reached.wait(), 5)
+    status = service.status(transfer_id)
+    assert status["phase"] == "upload" and status["active"]
+    assert status["bytes_sent"] == status["total_bytes"] == path.stat().st_size
+    assert not task.done()
+    count = len(fake.requests)
+    assert (await service.resume(transfer_id, background=True))["active"]
+    assert len(fake.requests) == count and len(service._tasks) == 1
+    release.set()
+    await asyncio.wait_for(task, 5)
+    status = service.status(transfer_id)
+    assert status["state"] == "succeeded" and not status["active"]
+    assert not service._tasks and service.pdf._active == 0
+
+
+@pytest.mark.parametrize("during_upload", [False, True])
+async def test_background_shutdown_releases_locks_and_resumes_explicitly(setup, during_upload):
+    fake, api, service, path = setup
+    await api.authorize(fake.server_id)
+    reached = asyncio.Event()
+    async def delayed(request):
+        if request.url.path.startswith("/api/local/uploads/"):
+            reached.set()
+            await asyncio.Event().wait()
+        return await fake(request)
+    api.transport = httpx.MockTransport(delayed)
+    result = await service.start(str(path), fake.server_id, "background-shutdown", background=True)
+    transfer_id = result["transfer_id"]
+    if during_upload:
+        await asyncio.wait_for(reached.wait(), 5)
+    # Also exercises cancellation before the task's first instruction.
+    await service.close()
+    assert not service._tasks and not service.active and service.pdf._active == 0
+    assert service.status(transfer_id)["state"] == "uncertain"
+    assert service.load(transfer_id).state == "uncertain"
+    with pytest.raises(ApiError, match="closed"):
+        await service.resume(transfer_id)
+    api.transport = httpx.MockTransport(fake)
+    restarted = AttachmentService(service.pdf, service.library, service.http)
+    try:
+        result = await restarted.resume(transfer_id)
+        assert result["state"] == "succeeded"
+        assert len(fake.objects["items"]) == 2
+        assert fake.pending["body"] == path.read_bytes()
+    finally:
+        await restarted.close()
+
+
+async def test_background_errors_are_observable_and_do_not_leak_exceptions(setup):
+    fake, api, service, path = setup
+    await api.authorize(fake.server_id)
+    async def broken(_):
+        raise RuntimeError("PRIVATE unexpected exception with credential")
+    api.transport = httpx.MockTransport(broken)
+    result = await service.start(str(path), fake.server_id, "background-error", background=True)
+    task = service._tasks[result["transfer_id"]]
+    await asyncio.gather(task, return_exceptions=True)
+    status = service.status(result["transfer_id"])
+    assert status["state"] == "uncertain" and not status["active"]
+    assert "PRIVATE" not in json.dumps(status)
+    assert "unexpectedly" in status["error"]
+    assert service.pdf._active == 0
+
+
+async def test_background_transfer_reserves_capacity_before_task_starts(setup):
+    fake, _, service, path = setup
+    result = await service.start(str(path), fake.server_id, "background-capacity", background=True)
+    assert service.pdf._active == 1
+    service.pdf._active += 7  # Synthetic competing PDF jobs.
+    try:
+        with pytest.raises(PdfError, match="queue is full"):
+            await service.start(str(path), fake.server_id, "over-capacity", background=True)
+        # Status/resume of the already admitted transfer is still available.
+        assert (await service.resume(result["transfer_id"], background=True))["active"]
+    finally:
+        service.pdf._active -= 7
+        await service.close()
+    assert service.pdf._active == 0
 
 
 async def test_single_use_authorizations_resume_each_phase_after_restart(setup):
@@ -194,9 +291,6 @@ async def test_invalid_download_not_published(setup, body):
         await service.download("https://papers.example/file.pdf")
     assert not list(service.pdf.workspace.glob("download-*"))
     assert service.pdf._active == 0
-import asyncio
-
-
 async def test_concurrent_transfer_cancel_and_resume_preserve_snapshot(setup):
     fake, api, service, path = setup
     original_bytes = path.read_bytes()
@@ -214,8 +308,9 @@ async def test_concurrent_transfer_cancel_and_resume_preserve_snapshot(setup):
     api.transport = httpx.MockTransport(delayed)
     task = asyncio.create_task(service.resume(transfer_id))
     await asyncio.wait_for(reached.wait(), 5)
-    with pytest.raises(PdfError, match="lock"):
-        await service.resume(transfer_id)
+    count = len(fake.requests)
+    assert (await service.resume(transfer_id))["active"]
+    assert len(fake.requests) == count
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task

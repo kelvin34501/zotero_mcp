@@ -152,10 +152,12 @@ def register_extended(server, *, zotero, pdf, library, metadata, attachments, do
                                             filename: Annotated[str, Field(max_length=200)] = "paper.pdf",
                                             title: Annotated[str, Field(max_length=1000)] = "PDF") -> dict:
             """Create a stored PDF attachment and upload its private snapshot. Preserves the local original.
-            Returns a transfer ID for status/resume, including when more authorization is needed.
+            Returns a transfer ID after preparation; upload continues in the background.
+            Poll zotero_transfer_status until inactive. More explicit authorization may be needed.
             Download first with paper_download if the source is a URL. Indexing is a separate explicit tool.
             """
-            return await call(attachments.start(path, server_id, request_id, parent_key=parent_key, filename=filename, title=title))
+            return await call(attachments.start(path, server_id, request_id, parent_key=parent_key,
+                filename=filename, title=title, background=True))
 
         @server.tool(annotations=EDIT)
         async def zotero_replace_attachment(path: FilePath, attachment_key: Key, server_id: Server,
@@ -165,20 +167,24 @@ def register_extended(server, *, zotero, pdf, library, metadata, attachments, do
             """Replace a stored attachment PDF using expected metadata version and stored MD5.
             Null MD5 means no stored file yet. Linked files are unsupported. Preserves the local input,
             replaces Zotero's stored file, and does not update its text index. No desktop file access.
+            Returns after preparation; poll zotero_transfer_status for background completion.
             """
             return await call(attachments.start(path, server_id, request_id, attachment_key=attachment_key,
-                expected_version=expected_version, expected_md5=expected_md5, filename=filename))
+                expected_version=expected_version, expected_md5=expected_md5, filename=filename, background=True))
 
         @server.tool(annotations=WRITE)
         async def zotero_resume_transfer(transfer_id: TransferId) -> dict:
             """Resume a saved attachment upload phase. If needs_authorization, explicitly authorize first.
             Upload tokens expire; expired tokens restart upload authorization without duplicating the item.
+            Returns immediately; poll zotero_transfer_status. An active transfer is not restarted.
             """
-            return await call(attachments.resume(transfer_id))
+            return await call(attachments.resume(transfer_id, background=True))
 
         @server.tool(annotations=READ)
         async def zotero_transfer_status(transfer_id: TransferId) -> dict:
-            """Read a persisted transfer phase and attachment key; never exposes upload or API credentials."""
+            """Read transfer phase, state, activity and upload bytes; never exposes credentials.
+            Poll until inactive; only state='succeeded' confirms registration, regardless of bytes_sent.
+            """
             try:
                 return attachments.status(transfer_id)
             except (ZoteroError, PdfError) as error:
