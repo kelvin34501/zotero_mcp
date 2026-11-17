@@ -13,9 +13,12 @@ Keep Zotero running with local API access enabled. No API key or database mount 
 ```text
 ./
   src/zotero_mcp/client.py  # Fixed destination, endpoint allowlist, bounded GET requests
-  src/zotero_mcp/server.py  # Six Zotero tools, seven optional PDF tools, stdio entry point
+  src/zotero_mcp/server.py  # Six Zotero tools, nine optional PDF tools, stdio entry point
   src/zotero_mcp/pdf.py     # Configured file roots and worker lifecycle
   src/zotero_mcp/pdf_worker.py # Isolated PDF processing and OCR engines
+  src/zotero_mcp/ocr_state.py # Durable manifests, page checkpoints, interprocess locks
+  src/zotero_mcp/ocr_schedule.py # Memory admission and process-tree monitoring
+  src/zotero_mcp/ocr_engine.py # Engine and model fingerprints for resume compatibility
   test/                   # Adapter security tests and real stdio handshake
   script/smoke.py          # Explicit live, read-only library check
   script/audit_dependencies.py
@@ -116,14 +119,18 @@ Create the input directory and place the PDFs there before starting the server.
 | `pdf_start_ocr` | Start a job using `tesseract` or `rapidocr` |
 | `pdf_job_status` | Job state, summary, and output artifact path |
 | `pdf_cancel_job` | Cancel a queued/running job and terminate its worker |
-| `pdf_ocr_result` | Paginated text blocks, bounding boxes, and confidence for a processed page |
+| `pdf_ocr_result` | Paginated text blocks, bounding boxes, and confidence for any completed page |
+| `pdf_list_jobs` | Discover saved jobs and progress after reconnecting |
+| `pdf_resume_job` | Resume unfinished pages or explicitly retry failed pages |
 
 PDF page numbers start at **1**. For OCR, omit `languages` to use `eng` with
 Tesseract or `auto` with RapidOCR. Tesseract also accepts combinations such as
 `eng+deu`; RapidOCR uses the languages supported by its installed default models.
 RapidOCR may download public models on first use, caching them under the work
-directory's `model/`. It does not upload document pages. Models are separate from
-Python dependency lockfiles; record their versions/hashes for reproducible evaluations.
+directory's `model/`. It does not upload document pages. Model downloads are serialized
+across processes. Job manifests record engine/package versions and model hashes;
+resuming with different engines or models is refused. Model files are separate from
+Python dependency lockfiles. Keep the model cache for resumption.
 
 OCR produces a private JSON artifact containing text and coordinates. It currently
 **does not embed a searchable PDF text layer, update Zotero's index, or replace an
@@ -139,19 +146,102 @@ coarse visual changes, not every possible loss of PDF metadata, forms, signature
 or annotation semantics. Missing content cannot be reconstructed. Password-protected
 PDFs are rejected in this first implementation.
 
-Limits: 128 MiB input, 10,000 total pages, 100 pages for repair, 10 pages per OCR
-job, 25 megapixels per rendered page, and 8 MiB result JSON. OCR accepts 72–400 DPI.
-One worker runs at a time, with at most eight pending/active operations. Ordinary
-PDF operations time out after 90 seconds including queueing (60 seconds in the worker);
-OCR has a ten-minute worker deadline and Tesseract a two-minute per-page deadline.
-On POSIX, worker cancellation also terminates descendant processes, and generated
-files are limited to 256 MiB each. These limits are not an OS security sandbox or
-a hard RAM quota. Workers retain the server user's filesystem/network permissions.
+### Page selection and resumption
 
-The work directory is private (0700), and snapshots/results are 0600. Artifacts
-remain for review; remove unused job directories when no jobs are running. Job IDs
-are scoped to one server session; shutdown cancels outstanding OCR. A session retains
-at most 100 OCR job records, while result content stays on disk.
+The following are MCP tool arguments (not shell commands):
+
+```json
+{"path": "tmp/papers/book.pdf", "pages": "1,3-6,12", "backend": "tesseract", "languages": "eng"}
+```
+
+Pass these to `pdf_start_ocr`. Use `pages: "all"` for the whole book. Selections are
+validated, deduplicated, and sorted. The existing `page`/`page_count` arguments still
+select a contiguous range, clipped at the last page; omit all selectors to process
+page 1. Do not combine `pages` with `page` or `page_count`.
+
+Each job has one immutable input snapshot, a versioned `manifest.json`, and one
+checksummed result file per completed page. Page results are committed atomically,
+then reflected in the manifest. `pdf_ocr_result` can read completed pages while the
+rest of the book is still running. `pdf_job_status` includes completed, pending,
+running, failed, and interrupted counts plus paginated page states. Follow its
+`next_start` to see the rest of the page list. Completion order may differ from
+document order; result retrieval preserves page numbers.
+
+`pdf_cancel_job` stops unfinished work while keeping completed checkpoints. After
+restarting the MCP server with the **same work directory**, use `pdf_list_jobs` to
+find the ID, then `pdf_resume_job` with `{"job_id": "job-..."}`. Resumption is explicit;
+server startup never automatically launches saved jobs. A page interrupted during
+recognition restarts from its beginning; completed pages are not OCRed again.
+
+To resume only a subset, pass `{"job_id": "job-...", "pages": "3-6"}`. The subset
+must belong to the original selection. Failed pages need `retry_failed: true`;
+each page has at most three scheduling attempts, including interrupted attempts.
+`partial` means some pages completed and others failed. A subset resume can leave
+the job `interrupted` with remaining pages pending. A fully completed job returns
+its existing result when resumed.
+
+Resumption uses the saved snapshot even if the original file changes or disappears.
+It validates snapshot and checkpoint hashes and rejects corrupted/missing data or
+changed OCR settings, engine versions, or model hashes. Settings changes require a
+new job. A checkpoint committed just before a crash is recovered even if the manifest
+had not yet recorded its completion. Incomplete attempt files are never accepted
+as checkpoints. Old session-only jobs from the initial implementation have no
+manifest and cannot be resumed.
+
+### Parallelism and large books
+
+Configure resource limits in the MCP server launch arguments, for example:
+
+```bash
+.venv/bin/zotero_mcp --file-root tmp/papers --work-dir tmp/pdf \
+  --ocr-workers 2 --ocr-memory-mib 2048 --max-input-mib 1024
+```
+
+`--ocr-workers` defaults to 2 and accepts 1–16. The global scheduler shares a
+memory admission budget across jobs; it does not create an independent worker
+pool per book. `--ocr-memory-mib` defaults to 2048. Estimates include model state,
+PDF parsing, rendered pixels, temporary image/tensor buffers, and observed worker
+memory. The first page for an engine runs alone to establish observed demand;
+additional workers run only when the budget and available-memory headroom permit.
+Unknown available memory falls back to one worker. Linux cgroup v2 ancestor limits
+and the conventional cgroup v1 memory mount are considered where readable.
+
+Workers process one page at a time from the shared on-disk snapshot. Only page IDs
+are queued; rasters and a book's complete OCR text are never accumulated in the
+coordinator. This implementation starts a fresh process for each page to release
+native allocations reliably; model files are cached, but model objects are loaded
+again per process. Native ONNX/OpenMP/BLAS thread counts are capped at one to avoid
+multiplying page parallelism by engine parallelism.
+
+The coordinator samples worker process-tree RSS every 100 ms and terminates a worker
+that exceeds its reservation. Observed peaks raise estimates for later pages. New
+dispatch waits when memory headroom is low; an idle scheduler reports a resource
+failure after 60 seconds without sufficient headroom. Requested DPI is never silently
+reduced. Memory admission and sampled monitoring are **not hard OS memory quotas**:
+brief spikes between samples are possible, and shared pages may be counted more
+than once. Use an OS/container memory limit if strict enforcement is required.
+
+Limits: 128 MiB input by default (configurable with `--max-input-mib`), 10,000 total
+pages, 100 pages for repair, 25 megapixels per rendered page, and 8 MiB result JSON
+per page. OCR accepts 72–400 DPI; whole-book jobs have no ten-page limit. Snapshot
+creation checks free disk space. At most eight operations/jobs are admitted at a
+time. Ordinary PDF operations time out after 90 seconds including queueing (60
+seconds in the worker); OCR initialization and each page have separate ten-minute
+worker deadlines, with a two-minute Tesseract per-page deadline. The book as a
+whole has no ten-minute cutoff.
+
+On POSIX, cancellation terminates worker process groups, and a worker watchdog
+terminates its group if the MCP parent crashes. Generated worker files are limited
+to 256 MiB each. Workers retain the server user's filesystem/network permissions;
+this is not an OS security sandbox.
+
+The work directory is private (0700), and snapshots/results are 0600. Completed
+results remain on disk across sessions. Intermediate page images are removed after
+each normal attempt; crashed attempts may leave files that can be cleaned up later.
+Interprocess locks prevent duplicate resumption; only one executing server may own
+a work directory at a time (other instances can read job status). Shut down the owner
+before handing the directory to another server. Retain the work directory to retain
+resumability; deleting a job directory deletes its checkpoints and snapshot.
 
 To exercise installed engines on a generated English scan:
 
@@ -164,7 +254,8 @@ comparison, supply `--manifest tmp/corpus.json`, a JSON list of objects containi
 a PDF `path` (relative to the working directory or absolute), a 1-based `page`, and the expected `text`. The report gives
 whitespace-normalized character error rates and elapsed times, without printing
 paper text. On POSIX it also reports peak resident memory separately for the worker
-and its children (these are not a combined simultaneous peak). Initial timings
+and its children, plus sampled process-tree RSS (these are different measurements).
+Initial timings
 include process startup and model downloads. The small
 synthetic example is a smoke test, not evidence of quality on a research corpus.
 
@@ -235,7 +326,8 @@ uv run --locked python script/smoke.py
 uv run --locked python script/audit_dependencies.py
 ```
 
-Unit/protocol tests use synthetic PDFs and mocked OCR results; they do not require
+Unit/protocol tests cover synthetic PDFs, checkpoint recovery, concurrent resume,
+memory admission, and mocked OCR results; they do not require
 model downloads, Tesseract, or a running Zotero. PDF tests are skipped if the PDF
 extra is absent; install all development requirements to run the complete suite.
 The explicit smoke script performs
