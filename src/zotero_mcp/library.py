@@ -1,9 +1,16 @@
 """Schema-aware item and collection editing through Zotero's local API."""
 
+import asyncio
+from collections import OrderedDict
+from copy import deepcopy
 import re
+import time
 
 from .client import KEY_PATTERN
-from .local_api import ApiError, LocalAPI, batch_result, creation_key
+from .local_api import ApiError, LocalAPI, batch_result, check_server, creation_key
+
+SCHEMA_TTL = 300
+SCHEMA_CACHE_SIZE = 128
 
 
 def key(value):
@@ -26,10 +33,27 @@ def short_text(value, maximum=10000):
 class LibraryService:
     def __init__(self, api: LocalAPI):
         self.api = api
+        self._schemas = OrderedDict()
+        self._schema_lock = asyncio.Lock()
 
     async def schema(self, item_type, server_id):
+        check_server(server_id)
         if not isinstance(item_type, str) or not re.fullmatch(r"[a-zA-Z]{1,40}", item_type):
             raise ApiError("Invalid item type.")
+        cache_key = (server_id, item_type)
+        async with self._schema_lock:
+            cached = self._schemas.get(cache_key)
+            if cached and time.monotonic() < cached[0]:
+                self._schemas.move_to_end(cache_key)
+                return deepcopy(cached[1])
+            self._schemas.pop(cache_key, None)
+            result = await self._fetch_schema(item_type, server_id)
+            self._schemas[cache_key] = (time.monotonic() + SCHEMA_TTL, result)
+            if len(self._schemas) > SCHEMA_CACHE_SIZE:
+                self._schemas.popitem(last=False)
+            return deepcopy(result)
+
+    async def _fetch_schema(self, item_type, server_id):
         fields, _ = await self.api.request("GET", "/api/itemTypeFields", server_id=server_id,
                                          params={"itemType": item_type})
         creators, _ = await self.api.request("GET", "/api/itemTypeCreatorTypes", server_id=server_id,
@@ -76,11 +100,7 @@ class LibraryService:
                         raise ApiError("Invalid tag.")
                     short_text(tag["tag"], 500)
             elif name == "collections":
-                if (not isinstance(value, list) or len(value) > 100 or
-                    not all(isinstance(entry, str) for entry in value) or len(set(value)) != len(value)):
-                    raise ApiError("Collections must be a unique list of at most 100 keys.")
-                for entry in value:
-                    key(entry)
+                self.validate_memberships(value)
             elif name == "parentItem":
                 if item_type not in ("note", "attachment"):
                     raise ApiError("Only notes and attachments can have a parent item.")
@@ -104,6 +124,14 @@ class LibraryService:
                     raise ApiError("Note content belongs to a note or attachment item.")
                 short_text(value, 200000 if name == "note" else 10000)
         return fields
+
+    @staticmethod
+    def validate_memberships(value):
+        if (not isinstance(value, list) or len(value) > 100 or
+            not all(isinstance(entry, str) for entry in value) or len(set(value)) != len(value)):
+            raise ApiError("Collections must be a unique list of at most 100 keys.")
+        for entry in value:
+            key(entry)
 
     async def get(self, kind, object_key, server_id):
         if kind not in ("items", "collections"):
@@ -140,7 +168,14 @@ class LibraryService:
 
     async def update_item(self, object_key, changes, server_id, expected_version):
         current = await self.checked("items", object_key, server_id, expected_version)
-        await self.validate_item(current["data"]["itemType"], changes, server_id)
+        if isinstance(changes, dict) and set(changes) == {"collections"}:
+            self.validate_memberships(changes["collections"])
+        else:
+            await self.validate_item(current["data"]["itemType"], changes, server_id)
+        return await self._patch_item(object_key, changes, server_id, expected_version)
+
+    async def _patch_item(self, object_key, changes, server_id, expected_version):
+        # Callers validate changes and read the object once; PATCH still checks its version atomically.
         _, headers = await self.api.request("PATCH", f"/api/users/0/items/{key(object_key)}", server_id=server_id,
             data={**changes, "version": expected_version},
             headers={"If-Unmodified-Since-Version": str(expected_version)}, authenticated=True)
@@ -180,4 +215,5 @@ class LibraryService:
             keys.append(collection_key)
         if not add and collection_key in keys:
             keys.remove(collection_key)
-        return await self.update_item(object_key, {"collections": keys}, server_id, expected_version)
+        self.validate_memberships(keys)
+        return await self._patch_item(object_key, {"collections": keys}, server_id, expected_version)

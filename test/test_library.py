@@ -121,6 +121,79 @@ async def test_collection_membership_and_trash_preserve_other_fields(setup):
     assert item["deleted"] == 0
 
 
+async def test_membership_uses_three_requests_and_retains_atomic_precondition(setup):
+    fake, api, library = setup
+    fake.objects["collections"]["COLL1234"] = {"version": 10, "data": {"name": "Synthetic"}}
+    fake.objects["items"]["ABCD1234"]["data"]["collections"] = ["KEEP1234"]
+    await api.authorize(fake.server_id)
+    fake.requests.clear()
+    await library.membership("ABCD1234", "COLL1234", True, fake.server_id, 10)
+    assert [(r.method, r.url.path) for r in fake.requests] == [
+        ("GET", "/api/users/0/items/ABCD1234"),
+        ("GET", "/api/users/0/collections/COLL1234"),
+        ("PATCH", "/api/users/0/items/ABCD1234")]
+    assert fake.requests[-1].headers["If-Unmodified-Since-Version"] == "10"
+    assert fake.objects["items"]["ABCD1234"]["data"]["collections"] == ["KEEP1234", "COLL1234"]
+
+
+async def test_membership_race_after_collection_read_does_not_overwrite(setup):
+    fake, api, library = setup
+    fake.objects["collections"]["COLL1234"] = {"version": 10, "data": {"name": "Synthetic"}}
+    await api.authorize(fake.server_id)
+    async def racing(request):
+        response = await fake(request)
+        if request.url.path == "/api/users/0/collections/COLL1234":
+            fake.objects["items"]["ABCD1234"]["version"] += 1
+            fake.objects["items"]["ABCD1234"]["data"]["collections"] = ["RACE1234"]
+        return response
+    api.transport = httpx.MockTransport(racing)
+    with pytest.raises(ApiError) as error:
+        await library.membership("ABCD1234", "COLL1234", True, fake.server_id, 10)
+    assert error.value.status == 412
+    assert fake.objects["items"]["ABCD1234"]["data"]["collections"] == ["RACE1234"]
+
+
+@pytest.mark.parametrize("collections", [["DUPL1234", "DUPL1234"], ["bad"], "COLL1234", [{}]])
+async def test_collection_only_updates_validate_without_schema_requests(setup, collections):
+    fake, _, library = setup
+    with pytest.raises(ApiError):
+        await library.update_item("ABCD1234", {"collections": collections}, fake.server_id, 10)
+    assert len(fake.requests) == 1 and fake.requests[0].method == "GET"
+
+
+async def test_schema_cache_is_shared_bounded_and_returns_independent_values(setup, monkeypatch):
+    from zotero_mcp import library as module
+    fake, _, library = setup
+    results = await asyncio.gather(*(library.schema("book", fake.server_id) for _ in range(5)))
+    assert len(fake.requests) == 2
+    results[0]["fields"].append("privateMutation")
+    results[0]["template"]["tags"].append({"tag": "mutation"})
+    assert "privateMutation" not in (await library.schema("book", fake.server_id))["fields"]
+    assert results[1]["template"]["tags"] == []
+    monkeypatch.setattr(module, "SCHEMA_CACHE_SIZE", 2)
+    await library.schema("note", fake.server_id)
+    fake.server_id = "another-synthetic-server"
+    await library.schema("book", fake.server_id)
+    assert len(fake.requests) == 6 and len(library._schemas) == 2
+    fake.server_id = "synthetic-server"
+    await library.schema("book", fake.server_id)
+    assert len(fake.requests) == 8  # The oldest server/type entry was evicted.
+
+
+async def test_expired_or_failed_schemas_are_refetched(setup, monkeypatch):
+    from zotero_mcp import library as module
+    fake, api, library = setup
+    monkeypatch.setattr(module, "SCHEMA_TTL", 0)
+    await library.schema("book", fake.server_id)
+    await library.schema("book", fake.server_id)
+    assert len(fake.requests) == 4
+    api.transport = httpx.MockTransport(lambda _: fake.reply({"invalid": True}))
+    with pytest.raises(ApiError, match="schema"):
+        await library.schema("note", fake.server_id)
+    api.transport = httpx.MockTransport(fake)
+    assert (await library.schema("note", fake.server_id))["fields"]
+
+
 @pytest.mark.parametrize("status", [401, 403, 412, 429, 500, 302])
 async def test_errors_never_echo_body_or_prompt_repeatedly(tmp_path, status):
     def handler(_):
