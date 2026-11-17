@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import re
 from typing import Any, Literal
 
@@ -20,6 +21,24 @@ _SEARCH_PARAMS = _LIST_PARAMS | {"q", "qmode"}
 
 class ZoteroError(Exception):
     """A safe, user-facing error without upstream response bodies or secrets."""
+
+
+class _NoProtocolTrace(logging.Filter):
+    def filter(self, record):
+        return False
+
+
+def quiet_http_logs():
+    """Protocol traces can contain cookies, upload tokens, or signed download URLs."""
+    names = {"httpx", "httpcore"} | {name for name in logging.root.manager.loggerDict
+                                    if name.startswith(("httpx.", "httpcore."))}
+    for name in names:
+        logger = logging.getLogger(name)
+        logger.propagate = False
+        if not any(isinstance(item, _NoProtocolTrace) for item in logger.filters):
+            logger.addFilter(_NoProtocolTrace())
+        if not logger.handlers:
+            logger.addHandler(logging.NullHandler())
 
 
 def object_key(value: str) -> str:
