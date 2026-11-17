@@ -17,6 +17,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from .ocr_schedule import Scheduler, tree_rss_mib
+from .pdf_export import ExportService
 from .ocr_state import (FileLock, Manifest, PageState, PdfError, Settings, atomic_json,
                         file_hash, fingerprint, read_json, select_pages)
 
@@ -51,6 +52,7 @@ class PdfService:
         self._workspace_lock: FileLock | None = None
         self._errors: dict[str, str] = {}
         self._closed = False
+        self.exports = ExportService(self)
 
     def _claim_workspace(self):
         if self._closed:
@@ -109,8 +111,9 @@ class PdfService:
         request_path = directory / "request.json"
         request = read_json(request_path) if request_path.exists() else {}
         backend = request.get("backend", "pdf")
-        source = directory.parent / "input.pdf" if request.get("operation") == "ocr_page" else directory / "input.pdf"
+        source = directory.parent / "input.pdf" if request.get("operation") in ("ocr_page", "export_layer") else directory / "input.pdf"
         size = source.stat().st_size if source.exists() else 0
+        size += request.get("extra_input_bytes", 0)
         reservation = self.scheduler.estimate(backend, request.get("pixels", 0), size)
         calibration_key = backend if request.get("operation") == "ocr_page" else "pdf"
         async with self.scheduler.slot(calibration_key, reservation):
@@ -269,6 +272,10 @@ class PdfService:
                 page.state = "interrupted"
 
     async def resume(self, job_id: str, *, pages: str | None = None, retry_failed: bool = False) -> dict:
+        if job_id.startswith("export-"):
+            if pages is not None or retry_failed:
+                raise PdfError("Export resume uses its fixed captured selection; omit pages and retry_failed.")
+            return await self.exports.resume(job_id)
         if self._active >= 8:
             raise PdfError("OCR job limit reached; wait for a job to finish.")
         self._claim_workspace()
@@ -392,6 +399,8 @@ class PdfService:
             self._save(job)
 
     def status(self, job_id: str, start: int = 0, limit: int = 25) -> dict:
+        if job_id.startswith("export-"):
+            return self.exports.status(job_id, start, limit)
         manifest = self._manifest(job_id)
         state = manifest.state
         error = manifest.error
@@ -423,7 +432,7 @@ class PdfService:
                            "output_path": str(self._directory(job_id) / "manifest.json")}}
 
     def list_jobs(self, start: int = 0, limit: int = 25) -> dict:
-        paths = sorted(path for path in self.workspace.glob("job-*")
+        paths = sorted(path for pattern in ("job-*", "export-*") for path in self.workspace.glob(pattern)
                        if not path.is_symlink() and (path / "manifest.json").is_file())
         rows = []
         for path in paths[start:start + limit]:
@@ -436,6 +445,8 @@ class PdfService:
         return {"jobs": rows, "total": len(paths), "next_start": end if end < len(paths) else None}
 
     async def cancel(self, job_id: str) -> dict:
+        if job_id.startswith("export-"):
+            return await self.exports.cancel(job_id)
         self._manifest(job_id)
         job = self._jobs.get(job_id)
         if job and job.task and not job.task.done():
@@ -462,6 +473,7 @@ class PdfService:
 
     async def close(self):
         self._closed = True
+        await self.exports.close()
         jobs = list(self._jobs.values())
         for job in jobs:
             if job.task and not job.task.done():

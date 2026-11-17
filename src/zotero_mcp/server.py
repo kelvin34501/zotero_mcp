@@ -97,7 +97,8 @@ def create_server(client: ZoteroClient | None = None, pdf: PdfService | None = N
 
 FilePath = Annotated[str, Field(min_length=1, max_length=4096)]
 Page = Annotated[int, Field(ge=1, le=10000, strict=True)]
-JobId = Annotated[str, Field(pattern=r"^job-[a-zA-Z0-9_-]+$", max_length=100)]
+OcrJobId = Annotated[str, Field(pattern=r"^job-[a-zA-Z0-9_-]+$", max_length=100)]
+JobId = Annotated[str, Field(pattern=r"^(?:job|export)-[a-zA-Z0-9_-]+$", max_length=100)]
 
 
 def _register_pdf_tools(server: MCPServer, pdf: PdfService) -> None:
@@ -150,6 +151,15 @@ def _register_pdf_tools(server: MCPServer, pdf: PdfService) -> None:
         return await _read(pdf.start_ocr(path, backend=backend, languages=selected_languages, page=page,
                                         page_count=page_count, pages=pages, dpi=dpi, force=force))
 
+    @server.tool(annotations=writes)
+    async def pdf_export_searchable(job_id: OcrJobId, allow_partial: bool = False) -> dict[str, Any]:
+        """Export saved OCR into a new searchable PDF without rerunning recognition. Returns an export ID.
+        All selected OCR pages must be complete unless allow_partial=true; captures completed pages now.
+        Preserve the whole source and existing text. Use status/resume/cancel/list with the export ID.
+        Text layers are checkpointed; final assembly restarts after interruption. No Zotero writes.
+        """
+        return await _read(pdf.exports.start(job_id, allow_partial=allow_partial))
+
     @server.tool(annotations=reads)
     async def pdf_job_status(job_id: JobId, start: Start = 0, limit: Limit = 25) -> dict[str, Any]:
         """Get persistent job progress and paginated page states. Follow next_start.
@@ -162,7 +172,7 @@ def _register_pdf_tools(server: MCPServer, pdf: PdfService) -> None:
 
     @server.tool(annotations=reads)
     async def pdf_list_jobs(start: Start = 0, limit: Limit = 25) -> dict[str, Any]:
-        """Discover saved OCR jobs after reconnecting, with summary counts and pagination."""
+        """Discover saved OCR and PDF export jobs, with summary counts and pagination."""
         return pdf.list_jobs(start, limit)
 
     @server.tool(annotations=ocr)
@@ -172,17 +182,18 @@ def _register_pdf_tools(server: MCPServer, pdf: PdfService) -> None:
         """Resume unfinished pages using the saved snapshot and unchanged settings/engine/models.
         Optionally select original job pages ('1,3-6'); completed pages are reused.
         Failed pages require retry_failed=true. Each page is limited to three attempts.
+        Export IDs reuse prepared layers; omit pages/retry_failed. OCR engines are not needed for export.
         """
         return await _read(pdf.resume(job_id, pages=pages, retry_failed=retry_failed))
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False,
                                             idempotent_hint=True, open_world_hint=False))
     async def pdf_cancel_job(job_id: JobId) -> dict[str, Any]:
-        """Cancel pending OCR and terminate its worker; completed artifacts remain on disk."""
+        """Cancel OCR or PDF export and terminate workers; completed checkpoints remain on disk."""
         return await _read(pdf.cancel(job_id))
 
     @server.tool(annotations=reads)
-    async def pdf_ocr_result(job_id: JobId, page: Page = 1, start: Start = 0,
+    async def pdf_ocr_result(job_id: OcrJobId, page: Page = 1, start: Start = 0,
                              limit: Limit = 25) -> dict[str, Any]:
         """Read a completed page, even while other pages run. Follow next_start within a page.
         Coordinates are unrotated PDF points (72/inch), origin top-left. Native text has null confidence.

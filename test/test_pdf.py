@@ -177,7 +177,7 @@ async def test_queue_limit_and_unknown_job(service, document):
 async def test_pdf_tools_annotations_and_schema(service, document):
     server = create_server(pdf=service)
     tools = {tool.name: tool for tool in await server.list_tools()}
-    assert len(tools) == 15
+    assert len(tools) == 16
     assert tools["pdf_inspect"].annotations.read_only_hint is True
     assert tools["pdf_repair"].annotations.read_only_hint is False
     assert tools["pdf_start_ocr"].annotations.open_world_hint is True
@@ -199,7 +199,7 @@ async def test_enabled_pdf_stdio_protocol(document, tmp_path):
     async with stdio_client(params) as (reader, writer):
         async with ClientSession(reader, writer) as session:
             await session.initialize()
-            assert len((await session.list_tools()).tools) == 15
+            assert len((await session.list_tools()).tools) == 16
             result = await session.call_tool("pdf_extract_text", {"path": str(document)})
             assert not result.is_error
             assert "Synthetic document" in str(result)

@@ -160,6 +160,10 @@ def process(directory: Path, request: dict) -> dict:
     pymupdf.TOOLS.mupdf_display_errors(False)
     pymupdf.TOOLS.mupdf_display_warnings(False)
     operation = request["operation"]
+    if operation in ("export_layer", "export_assemble"):
+        from .pdf_export_worker import process_export
+
+        return process_export(directory, request)
     if operation == "identity":
         return {"identity": engine_identity(request["backend"], request["languages"],
                  Path(request["model_root"]), prepare=request.get("prepare", False))}
@@ -234,11 +238,14 @@ def main() -> None:
     _watch_parent()
     directory = Path(sys.argv[1])
     try:
+        request = json.loads((directory / "request.json").read_text(encoding="utf-8"))
         if os.name == "posix":
             import resource
 
-            resource.setrlimit(resource.RLIMIT_FSIZE, (256 * 1024 * 1024, 256 * 1024 * 1024))
-        request = json.loads((directory / "request.json").read_text(encoding="utf-8"))
+            maximum = 256 * 1024**2
+            if request.get("operation") == "export_assemble":
+                maximum = min(32 * 1024**3, max(maximum, request.get("max_output_bytes", maximum)))
+            resource.setrlimit(resource.RLIMIT_FSIZE, (maximum, maximum))
         result = process(directory, request)
         if os.name == "posix":
             divisor = 1024 * 1024 if sys.platform == "darwin" else 1024
