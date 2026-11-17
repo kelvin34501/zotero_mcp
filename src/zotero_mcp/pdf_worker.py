@@ -180,6 +180,30 @@ def process(directory: Path, request: dict) -> dict:
         if len(document) == 0 or len(document) > 10000:
             raise ProcessingError("PDF must contain between 1 and 10000 pages.")
         common = {"source_sha256": request["source_sha256"], "total_pages": len(document)}
+        if operation == "identify":
+            from .metadata import candidates
+
+            text = "\n".join(document[n].get_text()[:50000] for n in range(min(request["page_count"], len(document))))
+            return {**common, "candidates": candidates(text),
+                    "pdf_metadata": {name: str(document.metadata.get(name) or "")[:2000]
+                                     for name in ("title", "author", "subject")},
+                    "searched_pages": min(request["page_count"], len(document)),
+                    "note": "Identifiers are candidates, including possible references; no external lookup or OCR was run."}
+        if operation == "index_text":
+            output = directory / "index.txt"
+            size = 0
+            has_text = False
+            with output.open("wb") as stream:
+                for page in document:
+                    text = (page.get_text() + "\n").encode("utf-8")
+                    has_text |= bool(text.strip())
+                    size += len(text)
+                    if size > 8 * 1024**2:
+                        raise ProcessingError("Index text exceeds 8 MiB; no truncated index was uploaded.")
+                    stream.write(text)
+            if not has_text:
+                raise ProcessingError("PDF has no extractable text; create a searchable OCR export before indexing.")
+            return {**common, "output_path": str(output), "bytes": size}
         if operation == "catalog":
             selected = select_pages(len(document), request.get("pages"), request.get("page"), request.get("page_count"))
             geometry = {}
