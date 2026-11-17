@@ -13,6 +13,7 @@ import httpx
 
 from .client import ORIGIN, KEY_PATTERN, ZoteroError, quiet_http_logs
 from .ocr_state import atomic_json
+from .local_http import ResponseTooLarge, read_local_body
 
 SERVER_PATTERN = r"[A-Za-z0-9_-]{1,128}"
 MAX_JSON = 2 * 1024**2
@@ -167,14 +168,14 @@ class LocalAPI:
                                            status=412, uncertain=method != "GET")
                         if response.headers.get("content-encoding", "identity").lower() != "identity":
                             raise ApiError("Compressed API responses are not accepted.", uncertain=method != "GET")
-                        body = bytearray()
-                        async for chunk in response.aiter_raw(chunk_size=65536):
-                            if len(body) + len(chunk) > MAX_JSON:
-                                raise ApiError("Zotero response exceeds the 2 MiB limit.", uncertain=method != "GET")
-                            body.extend(chunk)
                         result_headers = dict(response.headers)
                         if path == "/api/":
+                            # Discovery uses headers only; close this GET without draining its text body.
                             return None, result_headers
+                        try:
+                            body = await read_local_body(response, MAX_JSON)
+                        except ResponseTooLarge:
+                            raise ApiError("Zotero response exceeds the 2 MiB limit.", uncertain=method != "GET") from None
                         if not body:
                             return None, result_headers
                         if response.headers.get("content-type", "").split(";", 1)[0] != "application/json":

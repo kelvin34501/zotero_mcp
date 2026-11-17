@@ -8,6 +8,8 @@ from typing import Any, Literal
 
 import httpx
 
+from .local_http import ResponseTooLarge, read_local_body
+
 ORIGIN = "http://127.0.0.1:23119"
 PREFIX = "/api/users/0"
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
@@ -116,11 +118,10 @@ class ZoteroClient:
                                 raise ZoteroError("Zotero returned an invalid Content-Length.") from None
                             if size < 0 or size > MAX_RESPONSE_BYTES:
                                 raise ZoteroError("Response exceeds the 2 MiB limit; request a smaller page.")
-                        body = bytearray()
-                        async for chunk in response.aiter_raw(chunk_size=65536):
-                            if len(body) + len(chunk) > MAX_RESPONSE_BYTES:
-                                raise ZoteroError("Response exceeds the 2 MiB limit; request a smaller page.")
-                            body.extend(chunk)
+                        try:
+                            body = await read_local_body(response, MAX_RESPONSE_BYTES)
+                        except ResponseTooLarge:
+                            raise ZoteroError("Response exceeds the 2 MiB limit; request a smaller page.") from None
                         total_header = response.headers.get("total-results", "")
                         total = int(total_header) if re.fullmatch(r"[0-9]{1,12}", total_header) else None
             try:
