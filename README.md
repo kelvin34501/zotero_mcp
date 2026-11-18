@@ -24,6 +24,7 @@ Writes require Zotero 10+ and explicit authorization through Zotero's own dialog
   src/zotero_mcp/metadata.py # DOI, ISBN, PMID and arXiv lookup/enrichment
   src/zotero_mcp/public_http.py # Bounded HTTPS with public-address pinning
   src/zotero_mcp/pdf.py     # Configured file roots and worker lifecycle
+  src/zotero_mcp/pdf_cli.py # Terminal PDF/OCR commands and workspace configuration
   src/zotero_mcp/pdf_worker.py # Isolated PDF processing and OCR engines
   src/zotero_mcp/pdf_export.py # Persistent searchable PDF export jobs
   src/zotero_mcp/pdf_export_worker.py # Invisible text layers and validated assembly
@@ -54,7 +55,9 @@ Run the commands below from the repository root. The installed server executable
 ```
 
 It waits for MCP messages on stdin; it is not an interactive shell command.
-The previous `local-zotero-mcp` executable remains as a compatibility alias.
+Use `zotero-pdf` for terminal PDF/OCR commands (see below). The old
+`local-zotero-mcp` alias has been removed; update existing MCP launch configurations
+to use `zotero_mcp`. Reinstall the editable package to refresh installed commands.
 Both pip and uv are supported. To install with pip on Python 3.13:
 
 ```bash
@@ -95,6 +98,92 @@ and launch the executable shown above with **stdio**, no arguments, and no Zoter
 [PDF setup](#optional-local-pdf-tools) and
 [library and retrieval setup](#library-editing-attachments-metadata-and-downloads)
 below for optional capabilities and working-directory requirements.
+
+## Terminal PDF and OCR commands
+
+Install the PDF/OCR extras described below, then run `zotero-pdf --help`.
+With pip, refresh the entry points using
+`.venv/bin/python -m pip install --no-deps -e .`; with uv, run
+`uv sync --locked --extra pdf` (or `--extra ocr` for RapidOCR).
+The module entry point is `.venv/bin/python -m zotero_mcp.pdf_cli`.
+These commands process local files without an MCP client or a running Zotero.
+
+Choose a durable workspace for private input snapshots, job manifests, per-page
+OCR checkpoints, model caches, export layers, and validated output PDFs:
+
+```bash
+export ZOTERO_PDF_WORKSPACE="$PWD/tmp/pdf-cli"
+.venv/bin/zotero-pdf inspect tmp/papers/paper.pdf
+.venv/bin/zotero-pdf extract tmp/papers/paper.pdf --page 3
+.venv/bin/zotero-pdf repair tmp/papers/paper.pdf
+.venv/bin/zotero-pdf ocr tmp/papers/paper.pdf --pages all --backend tesseract
+.venv/bin/zotero-pdf jobs
+.venv/bin/zotero-pdf status job-EXAMPLE
+.venv/bin/zotero-pdf result job-EXAMPLE --page 3 --json
+.venv/bin/zotero-pdf resume job-EXAMPLE --retry-failed
+.venv/bin/zotero-pdf export job-EXAMPLE
+.venv/bin/zotero-pdf resume export-EXAMPLE
+```
+
+Replace example job IDs with those printed by `ocr`, `export`, or `jobs`. OCR,
+resume, and export run in the foreground until completion. Progress and the
+resolved workspace go to stderr; results go to stdout. `--json` gives one JSON
+result, including text coordinates or output paths, suitable for scripts. Plain
+`extract` and `result` print text; other detailed results use formatted JSON.
+`jobs`, `status`, and `result` accept `--start` and `--limit` for pagination;
+`extract` accepts `--offset` and `--max-chars`, and `inspect` accepts `--page-count`.
+JSON results include the next offset/page when more data is available.
+
+Press **Ctrl+C** to stop processing and keep completed checkpoints. Later, use
+`jobs` and `resume` with the **same workspace**; original input files are no longer
+needed because the workspace contains snapshots. SIGTERM also performs cleanup.
+Exit codes are 0 for success, 1 for processing/configuration errors or incomplete
+OCR/export runs, 2 for invalid command arguments, 130 for Ctrl+C, and 143 for SIGTERM.
+`status` exits successfully when it can read a job, even if that job failed.
+There is no detached runner or cross-process cancellation command.
+
+`--workspace PATH` (also `--work-dir PATH`) overrides `ZOTERO_PDF_WORKSPACE`.
+Without configuration the default is `./tmp/pdf`, relative to the current working
+directory; use an absolute workspace path to find the same jobs from any directory.
+For persistent settings, save a local file such as `tmp/pdf-cli.toml`:
+
+```toml
+workspace = "pdf-cli"
+file_roots = ["papers"]
+ocr_workers = 2
+ocr_memory_mib = 2048
+max_input_mib = 128
+```
+
+```bash
+export ZOTERO_PDF_CONFIG="$PWD/tmp/pdf-cli.toml"
+.venv/bin/zotero-pdf jobs
+# Or select the configuration file explicitly:
+.venv/bin/zotero-pdf --config tmp/pdf-cli.toml resume job-EXAMPLE
+```
+
+Paths inside TOML resolve relative to the configuration file, so this example
+stores checkpoints in `tmp/pdf-cli`. Precedence is command flags,
+then environment variables, then TOML, then defaults. Only configuration and
+workspace paths have environment overrides. Common flags can precede or follow
+the subcommand. `--file-root` can be repeated and overrides configured roots;
+when no roots are configured, an explicit input file grants access to its parent
+directory for that invocation. Saved-job commands use workspace snapshots.
+
+CLI and MCP use the same checkpoint format. A workspace permits only one active
+processing service; use separate workspaces for concurrent CLI/MCP processing,
+or stop the existing service before resuming its jobs. Listing jobs, reading
+status, and reading completed results remain possible while another service runs.
+Keep workspaces under ignored `tmp/` in this repository; directory permissions
+are `0700`, with private checkpoint files. Keep the entire workspace, including
+model caches, for resume compatibility.
+
+CLI OCR defaults to **all pages**; the MCP tool retains its page-1 default.
+Use `--pages 1,3-6`, `--backend rapidocr`, `--languages eng+deu` (Tesseract),
+`--dpi 150`, or `--force` as needed. Repair/export preserve source PDFs and report
+new files inside the workspace. Export uses saved OCR, preserves native text,
+and needs no OCR engine. Existing PDF/OCR limits and validation rules below
+apply to both interfaces.
 
 ## Optional local PDF tools
 
