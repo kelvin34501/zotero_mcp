@@ -442,6 +442,32 @@ Use `next_offset` as the next full-text call's `offset`. Text offsets count Unic
 characters, not bytes. Zotero's indexing may be partial; returned page counts help
 identify that. Missing indexing is reported as an error, not an empty successful read.
 
+## Zotero paper-reading skill
+
+The server bundles a Zotero-specific reading skill in
+[`src/zotero_mcp/skill/zotero-paper-reading/SKILL.md`](src/zotero_mcp/skill/zotero-paper-reading/SKILL.md).
+The independent [Chinese](src/zotero_mcp/skill/zotero-paper-reading/references/zh.md)
+and [English](src/zotero_mcp/skill/zotero-paper-reading/references/en.md) guides use
+headings and lists, without tables. They combine a first-pass overview with
+implementation-detail checks (including normalization), evidence locations, and
+explicit coverage gaps. They route through Zotero item/attachment discovery and
+paginated full text, with optional local PDF tools when available.
+
+In a client supporting MCP prompts, select `zotero_paper_reading_zh` or
+`zotero_paper_reading_en`, and identify the paper in the conversation by title or
+item key. Both prompts take no arguments. Clients supporting MCP resources can
+read `zotero://skills/paper-reading` for the skill entry point, or
+`zotero://skills/paper-reading/zh` and `zotero://skills/paper-reading/en` for a
+self-contained language guide. These are available with the default read-only
+server; restart an existing server process after upgrading to discover them.
+
+Retrieving a guide does not contact Zotero or run a model. The host assistant
+follows the instructions using available tools, and returns the analysis in the
+conversation. It does not automatically create notes, modify the library, or
+install a global Codex skill. Clients exposing only MCP tools may not surface
+prompts/resources; use the linked Markdown guide manually in those clients.
+Indexed text alone does not establish full PDF coverage or visual inspection.
+
 ## Library editing, attachments, metadata and downloads
 
 Enable the desired capabilities explicitly. Run from the repository directory so
