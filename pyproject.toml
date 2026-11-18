@@ -34,6 +34,9 @@ ocr = [
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+zotero_mcp = ["skill/*/SKILL.md", "skill/*/references/*.md"]
+
 [tool.pytest.ini_options]
 testpaths = ["test"]
 pythonpath = ["src"]

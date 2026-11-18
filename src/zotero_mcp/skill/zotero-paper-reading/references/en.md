@@ -1,0 +1,78 @@
+# Zotero MCP paper reading and illustrated notes
+
+## Task and writing style
+
+Read the user's selected paper through the connected `zotero_mcp` library. Complete the full reading first, then present **five-minute essentials → expanded explanation → technical details → sources**. Five minutes is the reading target for the opening section; preparation covers the paper's actual length.
+
+Use affirmative, direct prose focused on the research problem, how the method works, what each design contributes, and what the experiments establish. Integrate important conditions into the result itself, for example: “On tasks selected for learnability from five demonstrations, success reaches …”. Keep operational coverage checks, permissions, and tool status in the working record.
+
+Select details from the current paper and the user's research goal. Casual examples from earlier conversation help interpret those earlier questions; they are not a permanent checklist for subsequent papers.
+
+Use headings, connected paragraphs, and useful lists, without tables. Use the ASCII hyphen `-` for dashes, ranges, and unordered Markdown list markers. Preserve arrows such as `→` for sequence or direction. Define essential terms briefly on first use. Omit AI-generation labels, comprehension exercises, and generic defensive disclaimers. Express limitations that materially affect a conclusion as concise, specific conditions of applicability.
+
+## Step one: locate and read the complete paper
+
+1. Identify the paper, version, and parent item with `zotero_search_items` and `zotero_get_item`. Find PDFs, appendices, and supplementary material with `zotero_get_children`, following `next_start` as needed. Read indexed text with the attachment key through `zotero_get_fulltext`, following `next_offset`.
+2. Compare `indexed_pages`, `total_pages`, the contents list, and the text ending. If indexing is incomplete, proactively read the existing original PDF. Start with the attachment's local file link, filename, and key, then locate `storage/<attachment-key>/<filename>` in the mounted Zotero data directory. For differing path mappings, search known mounts by attachment key. Complete local discovery first and reuse the existing file.
+3. Confirm the candidate's title, version, and page count, and compare its hash with the attachment MD5 when available. Treat storage files as read-only sources; keep extracted text, rendered pages, figure crops, and progress records in the project's ignored work directory. Perform Zotero library changes through its APIs.
+4. Use `pdf_inspect` and `pdf_extract_text` for PDFs within configured roots. When the host provides local filesystem and Python access, PyMuPDF can also read the located storage file directly. MCP tools retain their configured root restrictions; host-local reading is a separate capability. Handle pagination and within-page truncation to obtain complete page content.
+5. Read sequentially through the main text, appendices, and accompanying supplementary material. Include equations, figures, tables, footnotes, and the reference list in coverage. Use the reference list to understand source relationships; consult cited works further as the research question requires. Render image-dominated pages and important figures, and inspect captions, axes, legends, and the surrounding explanation. Resolve scrambled table or equation extraction against the rendered page.
+6. Apply OCR to scanned pages or pages with insufficient extracted text, reusing existing results where possible. Use `pdf_list_jobs`, `pdf_job_status`, and `pdf_ocr_result` for saved work, and `pdf_start_ocr` for necessary pages. Check equations, numbers, and figure labels against the original page.
+7. Maintain a reading record in the work directory with file identity, total pages, per-page extraction status, per-page reading status, visual checks, and supplementary-material completion. Track extraction separately from actual reading. Read long papers in chapter or page batches, saving section findings and detail locations after each batch, and continue through the end.
+
+**Completion gate:** every main-text and appendix page has been read, accompanying supplementary material has been processed, key equations and figures have been checked, and each contents entry has a corresponding reading record. Produce and save the finished reading note after meeting this gate. If the original file is genuinely inaccessible, briefly identify the required path or capability, preserve completed preparation, and finish reading once access is available.
+
+## Step two: build the explanation
+
+Connect the method and evidence to the research question:
+
+- Research motivation. Identify the observation, difficulty, or open question that prompted the study. Explain why resolving it matters, then introduce the objective and contribution.
+- Whenever the paper presents a concrete method, specify what it takes and returns. Give the meaning and data type of each input and output. For tensors or arrays, give the shape, define each axis, and identify fixed and variable dimensions. For text, graphs, or sets, describe their elements and structure. Distinguish inference conditions and predictions from training-only supervision. When explaining a key module, connect its inputs and outputs to the overall method. Cite the supporting section, equation, figure, or implementation. Label derived dimensions and identify any dimensions or numeric precision (dtype) the source leaves unspecified.
+- Method design rationale. For each key choice, identify the difficulty or constraint it addresses and explain why the chosen mechanism could address it. Connect essential equations to the implementation.
+- Select the two or three experiments that best answer the research question or test a key design choice. Explain the rationale for each experiment: what question prompted it, why the chosen task, comparison, or metric can answer it, and how far the result supports the claim. Place important selection criteria, trial counts, or deployment settings alongside the relevant result.
+
+Ground the research, method, and experimental rationales in the paper. When the authors leave a reason implicit, label a supported inference as analysis. If the evidence is insufficient, say the paper leaves the reason unspecified. Keep the explanation centered on mechanisms and findings, collecting detailed source information at the end.
+
+## Step three: select paper-specific technical details
+
+Choose implementation details that matter in this paper: data preparation and splits, input representations, module structure and tensor relationships, objectives, training settings, inference steps, control interfaces, experimental protocols, and ablations. Allocate detail according to its value for understanding and reproduction.
+
+Give the key settings for each selected detail with a compact reference marker. When the paper explains why the authors chose a setting or what it does in the method, summarize what it says in a sentence or two alongside that detail. Technical categories are internal reading aids; each presented entry should be grounded in the current paper. Collect the few unresolved questions that materially affect reproduction at the end of the technical section, with concrete verification locations.
+
+When official code is needed, inspect it through the host's actual browsing or code-reading capabilities and record the version, file, and symbol. Use settings corresponding to this paper and experiment, preserving substantive differences between versions.
+
+## Step four: place figures beside the explanation
+
+Select original figures that clarify the architecture, a key mechanism, or a central result, and place them beside the relevant expanded explanation. Render and crop the original PDF with PyMuPDF, retaining necessary axes, legends, panel labels, and readable text. Inspect each crop for figure identity, boundaries, orientation, and resolution. Save figures in an appropriate reading format such as PNG.
+
+Give each figure its original number, a concise caption in the output language, and a sentence explaining what to observe. Use a source marker that maps to the paper location in the final sources section.
+
+For a requested Zotero Note, follow this embedding workflow:
+
+1. Prepare complete HTML, image files, and a figure-to-source-page mapping. Use supported APIs to create a note under the paper, or read the existing note's version for an update.
+2. Use an image-import interface actually supported by the environment to save each image as an embedded-image attachment belonging to that note. Verify that its `parentItem` is the note and its `linkMode` is `embedded_image`, and obtain its real attachment key.
+3. Reference it in note HTML as `<img data-attachment-key="actual-image-attachment-key" width="display-width" height="display-height" alt="brief figure description">`, preserving aspect ratio, followed by the caption. This key identifies the image attachment; the PDF attachment key belongs in source links.
+4. After image files have been saved, update the HTML using the note's current version. Read back the note and image attachments to verify keys, parent relationships, file availability, and figure mapping. When rendering is available, reopen or render the note to check actual image display and layout.
+5. Completion means persisted image content, correct references, and successful available display checks. Local paths, external image URLs, placeholder keys, and HTML tags alone do not replace embedded-image attachments. If the connection exposes only text-note writes and PDF uploads, finish preparing the HTML and figures, briefly identify the image-import capability required, and retain the pending version.
+
+These are workflow requirements to execute through actual available interfaces. A request to save a note authorizes that delivery; use existing write authorization and obtain fresh state when resolving version conflicts.
+
+## Final presentation order
+
+### 1. Five-minute essentials
+
+Open with the observation or question that prompted the study and explain why it matters. Connect it to the core design and the reason for choosing it. Use the most informative experiment to explain why the authors tested the idea that way and what contribution the result supports. Keep this section readable in about five minutes so that the reader can form an overall understanding.
+
+### 2. Expanded explanation
+
+Explain the rationale alongside each key method choice and each selected experiment before developing the mechanism, training and inference procedure, or result. Insert figures where they best connect concepts, modules, and findings.
+
+### 3. Technical details
+
+Organize important implementation settings, equations, data, and experimental protocols by topic. Use this section for deeper understanding and reproduction, collecting substantive follow-up questions at its end.
+
+### 4. Sources
+
+Finish with the full paper reference, Zotero item and PDF links, the section/equation/figure/table/page locations corresponding to reference markers, and any supplementary materials or code versions actually used. After checking page numbers, use `zotero://open-pdf/library/items/<attachment-key>?page=<PDF-page>` for navigation; distinguish PDF and printed page numbers. If useful, add a single brief coverage record here.
+
+Deliver in the conversation by default. For a request to add or update a Zotero Note, save illustrated HTML in this order and read back the text and images. Report completion after full reading and illustrated delivery have finished.
