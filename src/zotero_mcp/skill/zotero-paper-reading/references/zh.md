@@ -60,15 +60,15 @@
 
 每张图包含原图号、简洁中文图注，以及一句读图要点。图注解释读者应该观察的关系或结果，来源编号指向文末的论文位置。
 
-用户要求保存到 Zotero Note 时，执行以下嵌图流程：
+用户要求保存或修订图文笔记时，先确认论文条目和图注位置。在论文下创建目标笔记，或读取已有笔记及其版本，记下笔记键。下面的顺序已在本地 Zotero API 验证。MCP 的 `zotero_import_attachment` 专用于 PDF；宿主能运行本项目且已有绑定该服务器的写授权时，可通过 `zotero_mcp.local_api.LocalAPI` 完成图片操作。
 
-1. 先准备完整 HTML、图像文件与图号到来源页面的对应关系。使用受支持的 API 创建目标论文下的 note，或读取现有 note 的版本以便更新。
-2. 通过当前环境实际支持的图片导入接口，将图片保存为目标 note 所属的嵌入式图片附件。确认附件的 `parentItem` 是该 note、`linkMode` 是 `embedded_image`，并获得真实附件键。
-3. 在 note HTML 中使用 `<img data-attachment-key="实际图片附件键" width="显示宽度" height="显示高度" alt="图的简短说明">`，保持图片比例；紧接中文图注。这个键对应图片附件，论文 PDF 的附件键用于来源链接。
-4. 完成图像文件保存后，按 note 当前版本更新 HTML。回读 note 与图片附件，检查图片键、父子关系、文件存在性和图号对应；具备渲染能力时重新打开或渲染 note，检查图片实际显示与布局。
-5. 图片完成标准是“图像已持久保存、引用关系正确、可用的显示检查通过”。本地路径、外部图片 URL、占位图片键或单独的 HTML 标签不能替代嵌入式附件。若当前连接仅提供文本 note 写入和 PDF 上传，先准备好 HTML 与图片，再简短报告所需的图片导入能力，保留待写入版本。
+1. **先查已有图片。** 读取笔记 HTML，并分页列出该笔记的子附件。若已有 `embedded_image` 的父键、类型和 PNG 内容哈希都匹配，复用其键。补缺图时只在对应图注处插入缺少的引用。
+2. **上传新图。** 为每幅图保留稳定的请求标识和附件键。通过 `LibraryService.create(..., item_type="attachment", attachment=True)` 在论文条目下创建 `imported_file`，填写 `parentItem`、`title`、`filename` 和 `contentType="image/png"`，省略子附件的 `collections`。对新文件使用本地文件上传协议：向 `/api/users/0/items/<图片键>/file` 提交 MD5、文件名、字节数、毫秒 mtime 和 MIME 类型，获取授权、发送 PNG、登记完成。授权与登记均带 `If-None-Match: *`；只向固定的本地上传端点传输，令牌保密。登记后回读并核对 MD5。当前本地文件端点只接收导入类附件，所以在这一步保留 `imported_file`。
+3. **转换为笔记图片。** 读取已上传附件的当前版本，一次 PATCH 同时设置 `parentItem=<笔记键>` 和 `linkMode="embedded_image"`，携带该 `version` 和 `If-Unmodified-Since-Version`。中断或冲突时按原键重读附件，核对父项、模式、文件名和哈希；已上传的复用，已转换的跳过，出现意外改动时停止该图的写入。
+4. **把图放回正文。** 全部图片就绪后重读笔记，保留最新正文、图注、链接和已有的 schema 包装。按比例设置宽高，在图注前插入 `<p><img data-attachment-key="实际图片键" width="显示宽度" height="显示高度" alt="图的说明"></p>`。新建笔记可用 `<div data-schema-version="9">…</div>` 包装。按笔记当前版本一次写回；版本冲突时将缺少的图重新合入最新正文。PDF 页码链接继续使用 PDF 附件键。
+5. **回读验证。** 逐图检查正文引用、笔记父键、附件模式和已保存的图片内容。能读取存储文件时，将其哈希与源 PNG 比对。用可用的笔记视图或解析附件键的渲染预览核对图片数量、位置、比例和图注。若只有文本/PDF 工具，且宿主也无法调用已授权的本地图片写入路径，保留图文草稿并说明缺少的能力。
 
-这些是工作流要求，按实际可用接口执行。用户提出保存 note 的请求即授权对应交付；沿用已获得的写入授权，遇到版本冲突读取新状态后处理。
+本地 API 的文件授权、上传和登记细节见[官方上传协议](https://www.zotero.org/support/dev/web_api/v3/file_upload)；附件模式检查见 [Zotero 的 handleFileWrite 实现](https://github.com/zotero/zotero/blob/main/chrome/content/zotero/xpcom/server/server_localAPI.js)。
 
 ## 最终呈现顺序
 
