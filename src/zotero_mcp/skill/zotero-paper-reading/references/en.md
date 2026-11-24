@@ -38,7 +38,11 @@ Connect the method and evidence to the research question:
 - Research motivation. Identify the observation, difficulty, or open question that prompted the study. Explain why resolving it matters, then introduce the objective and contribution.
 - Whenever the paper presents a concrete method, specify what it takes and returns. Give the meaning and data type of each input and output. For tensors or arrays, give the shape, define each axis, and identify fixed and variable dimensions. For text, graphs, or sets, describe their elements and structure. Distinguish inference conditions and predictions from training-only supervision. When explaining a key module, connect its inputs and outputs to the overall method. Cite the supporting section, equation, figure, or implementation. Label derived dimensions and identify any dimensions or numeric precision (dtype) the source leaves unspecified.
 - Method design rationale. For each key choice, identify the difficulty or constraint it addresses and explain why the chosen mechanism could address it. Connect essential equations to the implementation.
-- Select the two or three experiments that best answer the research question or test a key design choice. Explain the rationale for each experiment: what question prompted it, why the chosen task, comparison, or metric can answer it, and how far the result supports the claim. Place important selection criteria, trial counts, or deployment settings alongside the relevant result.
+- Group experiments by the question they answer or the design choice they test. Prioritize the two or three groups most relevant to the central claim. Give each group a heading that names the comparison, such as “Success rate by demonstration count.” Cover all four elements within that group and explain why the comparison answers the question and how far the findings support the claim.
+  - **Setting.** Identify the methods or conditions compared, what varied, and relevant controls such as trial counts or deployment settings.
+  - **Dataset or benchmark.** Name the dataset or benchmark and the split, tasks, or subset actually evaluated. For a custom evaluation, describe how the authors obtained and selected the test samples or scenarios.
+  - **Metric.** Explain what the metric measures. Give its denominator, units, aggregation, or direction of improvement when these affect interpretation.
+  - **Result.** Pair each method and baseline with its outcome on the corresponding benchmark, metric, and condition. Cite the source figure, table, or section. For a qualitative study, describe what was examined, the assessment criteria, and what the authors observed. Identify important conditions or values the paper leaves unreported within the group.
 
 Ground the research, method, and experimental rationales in the paper. When the authors leave a reason implicit, label a supported inference as analysis. If the evidence is insufficient, say the paper leaves the reason unspecified. Keep the explanation centered on mechanisms and findings, collecting detailed source information at the end.
 
@@ -74,7 +78,7 @@ Open with the observation or question that prompted the study and explain why it
 
 ### 2. Expanded explanation
 
-Explain the rationale alongside each key method choice and each selected experiment before developing the mechanism, training and inference procedure, or result. Insert figures where they best connect concepts, modules, and findings.
+Explain each key method choice alongside its rationale and mechanism. Present each experiment group in its own subsection, keeping the setting, dataset, metric, and results together. Insert figures where they best connect concepts, modules, and findings.
 
 ### 3. Technical details
 
