@@ -4,7 +4,16 @@
 
 Read the user's selected paper through the connected `zotero_mcp` library. Complete the full reading first, then present **five-minute essentials → expanded explanation → technical details → sources**. Five minutes is the reading target for the opening section; preparation covers the paper's actual length.
 
-Use affirmative, direct prose focused on the research problem, how the method works, what each design contributes, and what the experiments establish. Integrate important conditions into the result itself, for example: “On tasks selected for learnability from five demonstrations, success reaches …”. Keep operational coverage checks, permissions, and tool status in the working record.
+Open with what the researchers studied, what they compared, and what they found. Describe observable actions in ordinary language. Write “the left arm aligns the plug with the socket.” Avoid metaphors, analogies, rhetorical openings, and lead-ins such as “the question the authors are asking is.” Introduce a technical term when the reader needs the distinction it makes. Write model parameter counts with an M or B suffix, such as 350M, 7B, or 552B.
+
+Headings, paragraphs, lists, and captions must omit assistant-style commentary. The following rules apply to equivalent phrasing as well.
+
+- Cut lead-ins such as “Let’s unpack this” and “The key takeaway is.” Start with the explanation or finding. Keep sequencing words when they describe steps in the method.
+- Omit reassurances such as “Don’t let the equation intimidate you.” Explain the symbol or calculation the reader needs.
+- Replace hype such as “effortlessly handles” with the observed action. For a single demonstration, write “The arm caught the ball.” For repeated trials, give the success rate and conditions if the paper reports them.
+- Drop stock contrasts such as “It’s not about X. It’s about Y.” State the supported claim directly. When the paper tests competing explanations, give their predictions and the evidence that distinguishes them.
+
+Use short noun phrases that name the subject, method, or experiment, such as “Success rate by demonstration count.” Put findings in the paragraph and avoid questions or conversational summaries as headings. Use the opening for the finding that matters most, then use the figure or experiment to explain it in more depth. Put each model next to its result, with the relevant denominator or test conditions. On rereading, cut phrases that only announce, reassure, or add emphasis. If the remaining claim is vague, supply an action, condition, or measurement from the paper. Revise any comparison that makes the reader look back to match a list of numbers to a list of names. Keep operational checks, permissions, and tool status in the working record.
 
 Select details from the current paper and the user's research goal. Casual examples from earlier conversation help interpret those earlier questions; they are not a permanent checklist for subsequent papers.
 
