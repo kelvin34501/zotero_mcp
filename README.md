@@ -11,7 +11,8 @@ It uses the official MCP Python SDK and a bounded HTTP adapter. The server runs 
 stdio, using `http://127.0.0.1:23119/api/users/0` for the personal library.
 The default mode is read-only. Optional flags enable authorized library writes,
 attachment uploads/indexing, public metadata lookup, and PDF downloads.
-Optional PDF tools use PyMuPDF directly, with Tesseract or RapidOCR for local OCR.
+Optional PDF tools use PyMuPDF directly. For scanned pages, automatic OCR prefers
+RapidOCR when its ONNX models run locally and falls back to Tesseract. [Set up RapidOCR for MCP](#set-up-rapidocr-for-mcp).
 There is no Pyzotero dependency.
 
 Keep Zotero running with local API access enabled. Reads need no key or database mount.
@@ -64,26 +65,26 @@ It waits for MCP messages on stdin; it is not an interactive shell command.
 Use `zotero-pdf` for terminal PDF/OCR commands (see below). The old
 `local-zotero-mcp` alias has been removed; update existing MCP launch configurations
 to use `zotero_mcp`. Reinstall the editable package to refresh installed commands.
-Both pip and uv are supported. To install with pip on Python 3.13:
+Use Python 3.11 or newer. For pip, run the following with your chosen Python interpreter.
 
 ```bash
-python3.13 -m venv .venv
+python3 -m venv .venv
 .venv/bin/python -m pip install --require-hashes -r requirements.txt
 .venv/bin/python -m pip install --no-deps -e .
 ```
 
-Alternatively, install [uv](https://docs.astral.sh/uv/getting-started/installation/)
-version **0.13.8** (enforced for uv commands by `pyproject.toml`) and run:
+Alternatively, install any **0.13.x** release of [uv](https://docs.astral.sh/uv/getting-started/installation/)
+and run the following command.
 
 ```bash
-uv sync --locked --no-dev --python 3.13
+uv sync --locked --no-dev
 ```
 
 `uv.lock` is the source of truth for exact runtime and development dependency
-versions and hashes. `pyproject.toml` declares compatible version ranges; ordinary
-syncs preserve the locked versions. The lock covers Python 3.11+ and platform
-markers; only Python 3.13 on Linux x86_64 has been tested here. Setuptools is pinned
-separately in `[build-system]` because build dependencies are outside this lock.
+versions and hashes. `pyproject.toml` declares compatible version ranges and uv
+selects a matching interpreter. The availability of binary wheels depends on the
+Python version, platform, and extras selected. Isolated builds accept setuptools
+84.x through `[build-system]`.
 
 `requirements.txt` contains core runtime dependencies; `requirements_dev.txt` contains
 runtime, all optional extras, and test dependencies. The requirements files are standard pip exports generated
@@ -101,7 +102,7 @@ the commands below. Use `UV_CACHE_DIR="$PWD/tmp/uv-cache"` for a local cache.
 
 For the default read-only tools, set the MCP client's working directory to the repository root
 and launch the executable shown above with **stdio**, no arguments, and no Zotero credentials. See the
-[PDF setup](#optional-local-pdf-tools) and
+[RapidOCR setup for MCP](#set-up-rapidocr-for-mcp), [PDF setup](#optional-local-pdf-tools), and
 [library and retrieval setup](#library-editing-attachments-metadata-and-downloads)
 below for optional capabilities and working-directory requirements.
 
@@ -122,7 +123,7 @@ export ZOTERO_PDF_WORKSPACE="$PWD/tmp/pdf-cli"
 .venv/bin/zotero-pdf inspect tmp/papers/paper.pdf
 .venv/bin/zotero-pdf extract tmp/papers/paper.pdf --page 3
 .venv/bin/zotero-pdf repair tmp/papers/paper.pdf
-.venv/bin/zotero-pdf ocr tmp/papers/paper.pdf --pages all --backend tesseract
+.venv/bin/zotero-pdf ocr tmp/papers/paper.pdf --pages all
 .venv/bin/zotero-pdf jobs
 .venv/bin/zotero-pdf status job-EXAMPLE
 .venv/bin/zotero-pdf result job-EXAMPLE --page 3 --json
@@ -184,7 +185,8 @@ Keep workspaces under ignored `tmp/` in this repository; directory permissions
 are `0700`, with private checkpoint files. Keep the entire workspace, including
 model caches, for resume compatibility.
 
-CLI OCR defaults to **all pages**; the MCP tool retains its page-1 default.
+CLI OCR defaults to **all pages** and the MCP tool defaults to page 1.
+Both select the backend automatically and prefer RapidOCR when its ONNX models run locally.
 Use `--pages 1,3-6`, `--backend rapidocr`, `--languages eng+deu` (Tesseract),
 `--dpi 150`, or `--force` as needed. Repair/export preserve source PDFs and report
 new files inside the workspace. Export uses saved OCR, preserves native text,
@@ -200,12 +202,109 @@ Install PDF support with `uv sync --locked --extra pdf`, or with pip:
 .venv/bin/python -m pip install --no-deps -e .
 ```
 
-For RapidOCR, use `uv sync --locked --extra ocr` or install `requirements_ocr.txt`
-instead. The `ocr` extra includes PDF support and ONNX Runtime. Tesseract is a
-separate system executable, not a pip package: for example, on Debian/Ubuntu,
-install `tesseract-ocr` and the required `tesseract-ocr-LANGUAGE` packages. Its
-executable must be on the server's PATH; `TESSDATA_PREFIX` can select a custom model
-directory. No OCRmyPDF or Pyzotero package is required.
+The `pdf` extra uses PyMuPDF Lite for PDF processing, searchable export, and
+Tesseract OCR. When migrating a pip environment that has the full PyMuPDF package,
+install in a fresh virtual environment because both distributions provide the same
+`pymupdf` module. Finish pending OCR and export jobs in their original environment
+if you need to resume them with the original renderer.
+
+For Tesseract, install the executable and language data on the server. On
+Debian/Ubuntu the packages are `tesseract-ocr` and `tesseract-ocr-LANGUAGE`.
+Put the executable on PATH. Set `TESSDATA_PREFIX` to use a custom model directory.
+
+### Set up RapidOCR for MCP
+
+**Install on the machine that runs the MCP server.** From the repository root,
+use Python 3.11 or newer and install the `ocr` extra. It includes PDF support,
+RapidOCR, and ONNX Runtime. If your platform lacks a compatible ONNX wheel, see
+the [native installation options](#native-onnx-runtime-installation).
+
+```bash
+uv sync --locked --no-dev --extra ocr
+```
+
+With pip, use a fresh virtual environment and the hashed OCR requirements.
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install --require-hashes -r requirements_ocr.txt
+.venv/bin/python -m pip install --no-deps -e .
+```
+
+**Connect the MCP client.** Create the input directory with `mkdir -p tmp/papers`
+and place a scanned PDF there. Use `pwd` in the repository root and replace
+`/absolute/path/to/zotero` below with its output. For clients that use
+`mcpServers` JSON, add or update this entry. For other clients, use the same
+command and arguments with the stdio transport. Keep any existing flags you use.
+
+```json
+{
+  "mcpServers": {
+    "zotero": {
+      "command": "/absolute/path/to/zotero/.venv/bin/zotero_mcp",
+      "args": [
+        "--file-root", "/absolute/path/to/zotero/tmp/papers",
+        "--work-dir", "/absolute/path/to/zotero/tmp/pdf"
+      ]
+    }
+  }
+}
+```
+
+Restart the server from the MCP client. The server stores models and job
+checkpoints in the work directory. It reuses bundled models and may download
+missing models on first use.
+
+**Verify automatic selection.** Call `pdf_start_ocr` with the absolute path
+to a PDF whose first page is a scan. Leave `backend` and `languages` unset.
+
+```json
+{"path": "/absolute/path/to/zotero/tmp/papers/scan.pdf", "page": 1}
+```
+
+Pass the returned `job_id` to `pdf_job_status` and poll while the state is
+`queued` or `running`. On success, call `pdf_ocr_result` with the same `job_id` and
+`page: 1`. A page result with `"method": "rapidocr"` confirms ONNX ran.
+`native` means the page already had text. If job status shows `tesseract`,
+retry the scan with `"backend": "rapidocr"` to surface the RapidOCR setup error.
+For routine use, leave both settings unset to keep automatic selection.
+
+### Native ONNX Runtime installation
+
+On Intel Macs running macOS 13 or later, the standard `ocr` install selects
+an Intel ONNX wheel for CPython 3.11–3.13. On Alpine x86_64 or an Intel Mac
+with newer Python, the `pdf` extra with Tesseract works independently of ONNX.
+
+On Alpine 3.24 x86_64, RapidOCR can use the system builds of ONNX Runtime
+(1.24.4) and OpenCV from the community repository. Start in a fresh environment
+with Alpine's Python so its extension modules match the interpreter. The build
+tools and Python headers let uv compile RapidOCR's `pyclipper` dependency.
+[Alpine ONNX Runtime package](https://pkgs.alpinelinux.org/package/v3.24/community/x86_64/py3-onnxruntime)
+
+```bash
+apk add py3-onnxruntime py3-opencv build-base python3-dev
+uv venv --python /usr/bin/python3 --system-site-packages .venv
+uv sync --locked --no-dev --extra ocr --no-install-package onnxruntime --no-install-package opencv-python-headless
+.venv/bin/python -c "import cv2, onnxruntime; print(cv2.__version__, onnxruntime.get_available_providers())"
+```
+
+To use RapidOCR where PyPI lacks an ONNX wheel, build a wheel for the target
+interpreter and platform from the ONNX Runtime release selected in
+`requirements_ocr.txt`. Set `ONNXRUNTIME_WHEEL` to its local path. The following
+commands install the remaining locked packages and use your wheel for inference.
+Other native packages such as OpenCV may also need a compiler and system
+development libraries. [ONNX Runtime wheel build instructions](https://onnxruntime.ai/docs/build/inferencing.html)
+
+```bash
+uv sync --locked --no-dev --extra ocr --no-install-package onnxruntime
+uv pip install --python .venv/bin/python --no-deps "$ONNXRUNTIME_WHEEL"
+.venv/bin/python -c "import onnxruntime; print(onnxruntime.get_available_providers())"
+```
+
+For either native setup, reuse the same sync command when updating the
+environment and launch the installed `.venv/bin/zotero-pdf` or `.venv/bin/zotero_mcp` directly.
+
+### PDF tools in MCP
 
 Enable file access explicitly in your MCP launch arguments:
 
@@ -225,7 +324,7 @@ Create the input directory and place the PDFs there before starting the server.
 | `pdf_inspect` | Page count, geometry, rotation, and whether MuPDF recovered structural damage |
 | `pdf_extract_text` | Existing text from one page, with character pagination; never runs OCR |
 | `pdf_repair` | Rewrite to a new PDF and validate page count and rendered appearance |
-| `pdf_start_ocr` | Start a job using `tesseract` or `rapidocr` |
+| `pdf_start_ocr` | Start OCR with automatic backend selection or choose `tesseract` or `rapidocr` |
 | `pdf_job_status` | Job state, summary, and output artifact path |
 | `pdf_cancel_job` | Cancel a queued/running job and terminate its worker |
 | `pdf_ocr_result` | Paginated text blocks, bounding boxes, and confidence for any completed page |
@@ -233,10 +332,17 @@ Create the input directory and place the PDFs there before starting the server.
 | `pdf_resume_job` | Resume unfinished pages or explicitly retry failed pages |
 | `pdf_export_searchable` | Create a validated searchable PDF copy from saved OCR checkpoints |
 
-PDF page numbers start at **1**. For OCR, omit `languages` to use `eng` with
-Tesseract or `auto` with RapidOCR. Tesseract also accepts combinations such as
-`eng+deu`; RapidOCR uses the languages supported by its installed default models.
-RapidOCR may download public models on first use, caching them under the work
+PDF page numbers start at **1**. Omit the OCR backend and languages to let the
+job choose. Unless `force=true`, a selection containing native text on every page
+uses that text directly.
+When recognition is needed, the job checks that RapidOCR can run its ONNX models
+within the configured worker budget. If setup fails, it tries Tesseract with
+English. Job status shows the selected backend, which is saved for resume.
+
+An explicit backend stays selected. With automatic selection, a named language
+such as `eng` or `eng+deu` requests Tesseract, and `languages="auto"` requests
+RapidOCR's model languages. RapidOCR reuses models bundled with the installed package
+and may download missing public models on first use, caching them under the work
 directory's `model/`. It does not upload document pages. Model downloads are serialized
 across processes. Job manifests record engine/package versions and model hashes;
 resuming with different engines or models is refused. Model files are separate from
@@ -261,7 +367,7 @@ PDFs are rejected in this first implementation.
 The following are MCP tool arguments (not shell commands):
 
 ```json
-{"path": "tmp/papers/book.pdf", "pages": "1,3-6,12", "backend": "tesseract", "languages": "eng"}
+{"path": "tmp/papers/book.pdf", "pages": "1,3-6,12"}
 ```
 
 Pass these to `pdf_start_ocr`. Use `pages: "all"` for the whole book. Selections are
@@ -689,7 +795,7 @@ With pip, after installing the project as above:
 Or with uv:
 
 ```bash
-uv sync --locked --all-extras --python 3.13
+uv sync --locked --all-extras
 uv run --locked --all-extras pytest -q
 uv run --locked python script/smoke.py
 uv run --locked python script/audit_dependencies.py
