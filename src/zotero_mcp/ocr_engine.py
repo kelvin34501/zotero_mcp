@@ -6,13 +6,28 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import tempfile
 import time
 
 from .ocr_state import FileLock, PdfError, file_hash, pymupdf_identity
 
 
-def engine_identity(backend: str, languages: str, model_root: Path, *, prepare: bool = False) -> dict:
+def rapid_engine(model_directory: Path):
+    try:
+        from rapidocr import RapidOCR
+        import onnxruntime  # noqa: F401 — load the native binding in the worker
+    except ImportError:
+        raise PdfError("RapidOCR is unavailable. Install the ocr extra.") from None
+    return RapidOCR(params={"Global.model_root_dir": str(model_directory),
+                            "EngineConfig.onnxruntime.intra_op_num_threads": 1,
+                            "EngineConfig.onnxruntime.inter_op_num_threads": 1})
+
+
+def engine_identity(backend: str, languages: str, model_root: Path, *, prepare: bool = False,
+                    check_rapidocr: bool = False) -> dict:
     result: dict = {"packages": pymupdf_identity(), "models": {}}
+    if backend == "native":
+        return result
     if backend == "rapidocr":
         for name in ("rapidocr", "onnxruntime", "numpy"):
             try:
@@ -58,13 +73,32 @@ def engine_identity(backend: str, languages: str, model_root: Path, *, prepare: 
             import yaml
             from rapidocr.utils.download_models import download_models
 
-            config = yaml.safe_load(Path(rapidocr.__file__).with_name("config.yaml").read_text())
+            package = Path(rapidocr.__file__).parent
+            # Some wheels ship the default models. Seed the private cache before
+            # RapidOCR checks their hashes and retrieves any missing files.
+            with tempfile.TemporaryDirectory(dir=model_root) as staging:
+                for model in (package / "models").glob("*.onnx"):
+                    destination = model_root / model.name
+                    if not destination.exists():
+                        staged = Path(staging) / model.name
+                        shutil.copyfile(model, staged)
+                        staged.replace(destination)
+            config = yaml.safe_load((package / "config.yaml").read_text())
             config["Global"]["model_root_dir"] = str(model_root)
             path = model_root / "download.yaml"
             path.write_text(yaml.safe_dump(config))
             download_models(path)
         finally:
             lock.close()
+        if check_rapidocr:
+            import numpy as np
+
+            # RapidOCR loads sessions lazily. Exercise detection separately
+            # so a blank probe also reaches classification and recognition.
+            engine = rapid_engine(model_root)
+            probe = np.full((32, 96, 3), 255, dtype=np.uint8)
+            engine(probe, use_det=True, use_cls=False, use_rec=False)
+            engine(probe, use_det=False, use_cls=True, use_rec=True)
     if model_root.is_dir():
         for path in sorted(model_root.iterdir()):
             if path.suffix in (".onnx", ".txt") and path.is_file():

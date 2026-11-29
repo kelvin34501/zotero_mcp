@@ -116,6 +116,8 @@ class PdfService:
         size += request.get("extra_input_bytes", 0)
         reservation = self.scheduler.estimate(backend, request.get("pixels", 0), size)
         calibration_key = backend if request.get("operation") == "ocr_page" else "pdf"
+        if request.get("check_rapidocr"):
+            calibration_key = "rapidocr_setup"
         async with self.scheduler.slot(calibration_key, reservation):
             environment = dict(os.environ)
             environment["ZOTERO_MCP_WORKER_PARENT"] = str(os.getpid())
@@ -180,11 +182,18 @@ class PdfService:
             raise PdfError("Cannot save the OCR checkpoint manifest; check disk space and permissions.") from None
 
     async def start_ocr(self, path: str, *, pages: str | None = None, page: int | None = None,
-                        page_count: int | None = None, **options: Any) -> dict:
+                        page_count: int | None = None, backend: str = "auto",
+                        languages: str | None = None, **options: Any) -> dict:
         if self._active >= 8:
             raise PdfError("OCR job limit reached; wait for a job to finish.")
+        if backend not in ("auto", "tesseract", "rapidocr"):
+            raise PdfError("Invalid OCR backend.")
+        if backend == "auto" and languages is not None:
+            backend = "rapidocr" if languages == "auto" else "tesseract"
+        if languages is None:
+            languages = "eng" if backend == "tesseract" else "auto"
         try:
-            settings = Settings(**options)
+            settings = Settings(backend=backend, languages=languages, **options)
         except ValidationError:
             raise PdfError("Invalid OCR settings or language selection.") from None
         select_pages(10000, pages, page, page_count)
@@ -316,13 +325,44 @@ class PdfService:
             self._active -= 1
             raise
 
+    async def _worker_identity(self, job: Job, settings: Settings, *, prepare: bool,
+                               check_rapidocr: bool = False) -> dict:
+        atomic_json(job.directory / "request.json", {"operation": "identity",
+            **settings.model_dump(), "model_root": str(self.workspace / "model"), "prepare": prepare,
+            "check_rapidocr": check_rapidocr,
+            "pixels": max(page.pixels for page in job.manifest.pages.values()) if check_rapidocr else 0})
+        return (await self._worker(job.directory, self.timeout))["identity"]
+
+    async def _select_engine(self, job: Job) -> tuple[Settings, dict]:
+        settings = job.manifest.settings
+        if not settings.force:
+            atomic_json(job.directory / "request.json", {"operation": "native_identity",
+                "source_sha256": job.manifest.source_sha256, "selected": [int(key) for key in job.manifest.pages]})
+            native = (await self._worker(job.directory, self.timeout))["identity"]
+            if native is not None:
+                return settings.model_copy(update={"backend": "native"}), native
+
+        rapid = settings.model_copy(update={"backend": "rapidocr"})
+        try:
+            identity = await self._worker_identity(job, rapid, prepare=True, check_rapidocr=True)
+            return rapid, identity
+        except (PdfError, TimeoutError):
+            tesseract = settings.model_copy(update={"backend": "tesseract", "languages": "eng"})
+            identity = await self._worker_identity(job, tesseract, prepare=True)
+            if not identity["executable_sha256"]:
+                raise PdfError("No usable OCR engine. Install RapidOCR with ONNX Runtime or Tesseract with English data.") from None
+            return tesseract, identity
+
     async def _identity(self, job: Job, *, prepare: bool):
         manifest = job.manifest
-        atomic_json(job.directory / "request.json", {"operation": "identity",
-            **manifest.settings.model_dump(), "model_root": str(self.workspace / "model"), "prepare": prepare})
-        actual = (await self._worker(job.directory, self.timeout))["identity"]
+        settings = manifest.settings
+        if settings.backend == "auto":
+            settings, actual = await self._select_engine(job)
+        else:
+            actual = await self._worker_identity(job, settings, prepare=prepare)
         if manifest.identity is not None and manifest.identity != actual:
             raise PdfError("OCR engine or models changed; create a new job instead of mixing results.")
+        manifest.settings = settings
         manifest.identity = actual
         self._save(job)
 

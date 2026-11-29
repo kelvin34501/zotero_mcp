@@ -60,15 +60,17 @@ def select_pages(total: int, selection: str | None = None, page: int | None = No
 
 class Settings(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    backend: Literal["tesseract", "rapidocr"] = "tesseract"
+    backend: Literal["auto", "native", "tesseract", "rapidocr"] = "tesseract"
     languages: str = Field(default="eng", pattern=r"^[A-Za-z0-9_]+(?:\+[A-Za-z0-9_]+)*$", max_length=100)
     dpi: int = Field(default=300, ge=72, le=400)
     force: bool = False
 
     @model_validator(mode="after")
     def language_mode(self):
-        if self.backend == "rapidocr" and self.languages != "auto":
-            raise ValueError("RapidOCR requires languages='auto'.")
+        if self.backend != "tesseract" and self.languages != "auto":
+            raise ValueError("This backend requires languages='auto'.")
+        if self.backend == "native" and self.force:
+            raise ValueError("Forced OCR requires a recognition engine.")
         if self.backend == "tesseract" and self.languages == "auto":
             raise ValueError("Tesseract requires explicit languages.")
         return self

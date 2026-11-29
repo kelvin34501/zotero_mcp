@@ -14,7 +14,7 @@ import signal
 import threading
 import time
 
-from .ocr_engine import engine_identity
+from .ocr_engine import engine_identity, rapid_engine
 from .ocr_state import PdfError, atomic_json, select_pages
 
 
@@ -78,17 +78,6 @@ def _tesseract(image: Path, languages: str, dpi: int) -> list[dict]:
     return blocks
 
 
-def _rapid_engine(model_directory: Path):
-    try:
-        from rapidocr import RapidOCR
-        import onnxruntime  # noqa: F401 — ensure a usable inference backend is installed
-    except ImportError:
-        raise ProcessingError("RapidOCR is unavailable; install the ocr extra.") from None
-    return RapidOCR(params={"Global.model_root_dir": str(model_directory),
-                            "EngineConfig.onnxruntime.intra_op_num_threads": 1,
-                            "EngineConfig.onnxruntime.inter_op_num_threads": 1})
-
-
 def _rapid(engine, image: Path) -> list[dict]:
     result = engine(str(image))
     if result.txts is None:
@@ -99,6 +88,10 @@ def _rapid(engine, image: Path) -> list[dict]:
         blocks.append({"text": text, "bbox": [min(xs), min(ys), max(xs), max(ys)],
                        "confidence": float(score)})
     return blocks
+
+
+def _native_blocks(page):
+    return [block for block in page.get_text("blocks", sort=True) if block[6] == 0 and block[4].strip()]
 
 
 def _ocr(document, directory: Path, request: dict) -> dict:
@@ -115,12 +108,13 @@ def _ocr(document, directory: Path, request: dict) -> dict:
     characters = 0
     for number in range(first - 1, min(first - 1 + count, len(document))):
         page = document[number]
-        native = page.get_text("blocks", sort=True)
-        native = [block for block in native if block[6] == 0 and block[4].strip()]
-        if native and not request["force"]:
+        native = [] if request["force"] else _native_blocks(page)
+        if native:
             blocks = [{"text": block[4], "bbox": list(block[:4]), "confidence": None} for block in native]
             method = "native"
         else:
+            if backend not in ("tesseract", "rapidocr"):
+                raise ProcessingError("This page requires a recognition engine.")
             pixmap = _render(page, dpi)
             image = directory / f"page-{number + 1}.png"
             pixmap.save(str(image))
@@ -128,7 +122,7 @@ def _ocr(document, directory: Path, request: dict) -> dict:
                 blocks = _tesseract(image, request["languages"], dpi)
             else:
                 if engine is None:
-                    engine = _rapid_engine(Path(request.get("model_root", directory.parent / "model")))
+                    engine = rapid_engine(Path(request.get("model_root", directory.parent / "model")))
                 blocks = _rapid(engine, image)
             # Raster coordinates are rotated; native PDF text uses unrotated coordinates.
             import pymupdf
@@ -165,8 +159,8 @@ def process(directory: Path, request: dict) -> dict:
 
         return process_export(directory, request)
     if operation == "identity":
-        return {"identity": engine_identity(request["backend"], request["languages"],
-                 Path(request["model_root"]), prepare=request.get("prepare", False))}
+        return {"identity": engine_identity(request["backend"], request["languages"], Path(request["model_root"]),
+                 prepare=request.get("prepare", False), check_rapidocr=request.get("check_rapidocr", False))}
     if operation == "ocr_page":
         actual = engine_identity(request["backend"], request["languages"], Path(request["model_root"]))
         if actual != request["identity"]:
@@ -204,6 +198,9 @@ def process(directory: Path, request: dict) -> dict:
             if not has_text:
                 raise ProcessingError("PDF has no extractable text; create a searchable OCR export before indexing.")
             return {**common, "output_path": str(output), "bytes": size}
+        if operation == "native_identity":
+            native_only = all(_native_blocks(document[number - 1]) for number in request["selected"])
+            return {"identity": engine_identity("native", "auto", directory) if native_only else None}
         if operation == "catalog":
             selected = select_pages(len(document), request.get("pages"), request.get("page"), request.get("page_count"))
             geometry = {}

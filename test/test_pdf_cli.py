@@ -103,6 +103,7 @@ def test_persistent_jobs_results_resume_and_export(document, tmp_path):
     workspace = tmp_path / "work"
     status = payload(invoke(workspace, "ocr", document))
     assert status["state"] == "succeeded"
+    assert status["settings"]["backend"] == "native"
     assert status["progress"]["completed"] == 2  # CLI defaults to all pages.
     job_id = status["job_id"]
     document.unlink()  # Later commands must use the durable snapshot.

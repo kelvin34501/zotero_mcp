@@ -150,7 +150,7 @@ def _register_pdf_tools(server: MCPServer, pdf: PdfService) -> None:
         return await _read(pdf.run(path, "repair"))
 
     @server.tool(annotations=ocr)
-    async def pdf_start_ocr(path: FilePath, backend: Literal["tesseract", "rapidocr"] = "tesseract",
+    async def pdf_start_ocr(path: FilePath, backend: Literal["auto", "tesseract", "rapidocr"] = "auto",
                             languages: Annotated[str, Field(pattern=r"^[A-Za-z0-9_]+(?:\+[A-Za-z0-9_]+)*$", max_length=100)] | None = None,
                             page: Page | None = None,
                             page_count: Annotated[int, Field(ge=1, le=10000, strict=True)] | None = None,
@@ -158,14 +158,14 @@ def _register_pdf_tools(server: MCPServer, pdf: PdfService) -> None:
                             dpi: Annotated[int, Field(ge=72, le=400, strict=True)] = 300,
                             force: bool = False) -> dict[str, Any]:
         """Start local OCR returning a job ID. Produces text/coordinates, not a searchable PDF.
-        Tesseract takes installed languages (default eng); RapidOCR defaults to languages='auto'
-        and may download public model files on first use. Documents stay local.
+        Auto prefers RapidOCR with ONNX Runtime, then tries Tesseract with English.
+        Named languages select Tesseract. languages='auto' selects RapidOCR.
+        RapidOCR may download public models on first use. Documents stay local.
         Pages with native text are skipped unless force=True; mixed pages may require force.
         Select pages='1,3-6,12' or 'all', or use page/page_count. Omission selects page 1.
         Completed pages are checkpointed and remain readable after cancellation or restart.
         """
-        selected_languages = languages or ("auto" if backend == "rapidocr" else "eng")
-        return await _read(pdf.start_ocr(path, backend=backend, languages=selected_languages, page=page,
+        return await _read(pdf.start_ocr(path, backend=backend, languages=languages, page=page,
                                         page_count=page_count, pages=pages, dpi=dpi, force=force))
 
     @server.tool(annotations=writes)

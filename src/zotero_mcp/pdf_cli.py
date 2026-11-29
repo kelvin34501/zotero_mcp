@@ -69,8 +69,9 @@ def parser():
             command.add_argument("--pages", default="all" if name == "ocr" else None,
                                  help="1-based selection, e.g. 1,3-6 or all; OCR defaults to all.")
         if name == "ocr":
-            command.add_argument("--backend", choices=("tesseract", "rapidocr"), default="tesseract")
-            command.add_argument("--languages", help="Tesseract: eng (default), eng+deu, etc.; RapidOCR: auto.")
+            command.add_argument("--backend", choices=("auto", "tesseract", "rapidocr"), default="auto",
+                                 help="Prefer RapidOCR with ONNX Runtime by default, then try Tesseract.")
+            command.add_argument("--languages", help="Select Tesseract languages (e.g. eng+deu) or auto for RapidOCR.")
             command.add_argument("--dpi", type=bounded(72, 400), default=300)
             command.add_argument("--force", action="store_true", help="OCR even pages with native text.")
         if name == "resume":
@@ -166,7 +167,7 @@ async def execute(args, config):
             return service.result(args.job_id, args.page, args.start, args.limit)
         if command == "ocr":
             status = await service.start_ocr(str(args.path.expanduser()), pages=args.pages,
-                backend=args.backend, languages=args.languages or ("auto" if args.backend == "rapidocr" else "eng"),
+                backend=args.backend, languages=args.languages,
                 dpi=args.dpi, force=args.force)
         elif command == "resume":
             status = await service.resume(args.job_id, pages=args.pages, retry_failed=args.retry_failed)

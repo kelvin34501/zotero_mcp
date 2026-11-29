@@ -58,6 +58,43 @@ async def finished(service, job_id):
     return service.status(job_id)
 
 
+@pytest.mark.parametrize("options,rapid_usable,attempts,expected", [
+    ({}, True, ["rapidocr"], "rapidocr"),
+    ({"backend": "auto"}, False, ["rapidocr", "tesseract"], "tesseract"),
+    ({"languages": "eng+deu"}, True, ["tesseract"], "tesseract"),
+    ({"backend": "tesseract"}, True, ["tesseract"], "tesseract"),
+    ({"backend": "rapidocr"}, False, ["rapidocr"], None),
+    ({"languages": "auto"}, False, ["rapidocr"], None),
+])
+async def test_ocr_backend_selection(service, book, monkeypatch, options, rapid_usable, attempts, expected):
+    worker = service._worker
+    identities = []
+
+    async def mock_recognition(directory, timeout):
+        request = json.loads((directory / "request.json").read_text())
+        if request["operation"] == "identity":
+            identities.append(request["backend"])
+            if request["backend"] == "rapidocr" and not rapid_usable:
+                raise PdfError("Incompatible ONNX Runtime.")
+            return {"identity": {"executable_sha256": "synthetic"}}
+        if request["operation"] == "ocr_page":
+            return {"pages": [{"page": request["page"], "method": request["backend"], "blocks": []}]}
+        return await worker(directory, timeout)
+
+    monkeypatch.setattr(service, "_worker", mock_recognition)
+    job = await service.start_ocr(str(book), force=True, **options)
+    status = await finished(service, job["job_id"])
+    assert identities == attempts
+    if expected is None:
+        assert status["state"] == "failed" and status["error"] == "Incompatible ONNX Runtime."
+    else:
+        assert status["state"] == "succeeded"
+        persisted = service._manifest(job["job_id"]).settings
+        assert persisted.backend == expected
+        assert persisted.languages == options.get("languages", "eng" if expected == "tesseract" else "auto")
+        assert service.result(job["job_id"], 1, 0, 1)["method"] == expected
+
+
 @pytest.mark.parametrize("selection,expected", [
     ("1,3-5,3,12", [1, 3, 4, 5, 12]), (" 2 - 3,1 ", [1, 2, 3]),
     ("all", list(range(1, 13))),
@@ -322,5 +359,6 @@ async def test_resume_tools_across_real_mcp_connections(book, tmp_path):
                         break
                     await asyncio.sleep(0.05)
             assert state == "succeeded", status
+            assert status.structured_content["settings"]["backend"] == "native"
             result = await session.call_tool("pdf_ocr_result", {"job_id": job_id, "page": 3})
             assert "page 3" in result.structured_content["blocks"][0]["text"]
