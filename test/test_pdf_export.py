@@ -1,4 +1,5 @@
 import asyncio
+from importlib.metadata import PackageNotFoundError
 from pathlib import Path
 import shutil
 import sys
@@ -7,12 +8,29 @@ import pytest
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
+from zotero_mcp import ocr_state
 from zotero_mcp.ocr_state import Manifest, PageState, Settings, atomic_json, file_hash, fingerprint, read_json
 from zotero_mcp.pdf import PdfError, PdfService
+from zotero_mcp.pdf_export import renderer_identity
 from zotero_mcp.server import create_server
 
 pymupdf = pytest.importorskip("pymupdf")
 TEXT = "Searchable café 世界 Ελληνικά Привет"
+
+
+@pytest.mark.parametrize("installed", [("pymupdf",), ("pymupdf-lite",), ("pymupdf", "pymupdf-lite")])
+def test_renderer_identity_distinguishes_distributions_with_same_version(monkeypatch, installed):
+    def version(name):
+        if name in installed:
+            return "2.1"
+        raise PackageNotFoundError(name)
+
+    monkeypatch.setattr(ocr_state, "version", version)
+    if len(installed) == 1:
+        assert renderer_identity() == {"pipeline": 1, installed[0]: "2.1"}
+    else:
+        with pytest.raises(PdfError, match="Both PyMuPDF distributions"):
+            renderer_identity()
 
 
 @pytest.fixture

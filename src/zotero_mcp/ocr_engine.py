@@ -8,19 +8,24 @@ import shutil
 import subprocess
 import time
 
-from .ocr_state import FileLock, PdfError, file_hash
+from .ocr_state import FileLock, PdfError, file_hash, pymupdf_identity
 
 
 def engine_identity(backend: str, languages: str, model_root: Path, *, prepare: bool = False) -> dict:
-    packages = ["pymupdf"]
+    result: dict = {"packages": pymupdf_identity(), "models": {}}
     if backend == "rapidocr":
-        packages.extend(["rapidocr", "onnxruntime", "numpy"])
-    result: dict = {"packages": {}, "models": {}}
-    for name in packages:
-        try:
-            result["packages"][name] = version(name)
-        except PackageNotFoundError:
-            result["packages"][name] = None
+        for name in ("rapidocr", "onnxruntime", "numpy"):
+            try:
+                result["packages"][name] = version(name)
+            except PackageNotFoundError:
+                result["packages"][name] = None
+        if result["packages"]["onnxruntime"] is None:
+            # System-packaged bindings can lack Python distribution metadata.
+            try:
+                import onnxruntime
+            except ImportError:
+                raise PdfError("Install the ocr extra or a system ONNX Runtime binding for RapidOCR.") from None
+            result["packages"]["onnxruntime"] = onnxruntime.__version__
     if backend == "tesseract":
         executable = shutil.which("tesseract")
         result["executable_sha256"] = file_hash(Path(executable)) if executable else None

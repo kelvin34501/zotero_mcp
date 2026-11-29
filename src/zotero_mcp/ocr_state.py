@@ -1,6 +1,7 @@
 """Versioned, private OCR checkpoints and nonblocking interprocess locks."""
 
 import hashlib
+from importlib.metadata import PackageNotFoundError, version
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,21 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 class PdfError(Exception):
     """A controlled error safe to return through MCP."""
+
+
+def pymupdf_identity() -> dict[str, str]:
+    # Older environments and their checkpoints used the full PyMuPDF distribution.
+    installed = {}
+    for name in ("pymupdf-lite", "pymupdf"):
+        try:
+            installed[name] = version(name)
+        except PackageNotFoundError:
+            continue
+    if not installed:
+        raise PdfError("PDF support is unavailable; install the pdf extra.")
+    if len(installed) > 1:
+        raise PdfError("Both PyMuPDF distributions are installed. Install the pdf extra in a fresh environment.")
+    return installed
 
 
 def select_pages(total: int, selection: str | None = None, page: int | None = None,

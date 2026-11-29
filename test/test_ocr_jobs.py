@@ -1,16 +1,33 @@
 import asyncio
+from importlib.metadata import PackageNotFoundError
 import json
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 
 import pytest
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
+from zotero_mcp import ocr_engine
 from zotero_mcp.pdf import PdfError, PdfService
 from zotero_mcp.ocr_state import atomic_json, select_pages
 
 pymupdf = pytest.importorskip("pymupdf")
+
+
+def test_system_onnx_binding_version_is_recorded(tmp_path, monkeypatch):
+    version = ocr_engine.version
+
+    def distribution_version(name):
+        if name == "onnxruntime":
+            raise PackageNotFoundError(name)
+        return version(name)
+
+    monkeypatch.setattr(ocr_engine, "version", distribution_version)
+    monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace(__version__="1.24.4"))
+    identity = ocr_engine.engine_identity("rapidocr", "auto", tmp_path)
+    assert identity["packages"]["onnxruntime"] == "1.24.4"
 
 
 @pytest.fixture

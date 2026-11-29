@@ -3,7 +3,6 @@
 import asyncio
 from dataclasses import dataclass
 from functools import cached_property
-from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 import re
 import shutil
@@ -13,14 +12,11 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from .ocr_state import FileLock, PdfError, atomic_json, file_hash, fingerprint, read_json
+from .ocr_state import FileLock, PdfError, atomic_json, file_hash, fingerprint, pymupdf_identity, read_json
 
 
 def renderer_identity() -> dict:
-    try:
-        return {"pipeline": 1, "pymupdf": version("pymupdf")}
-    except PackageNotFoundError:
-        raise PdfError("PDF support is unavailable; install the pdf extra.") from None
+    return {"pipeline": 1, **pymupdf_identity()}
 
 
 class ExportManifest(BaseModel):
