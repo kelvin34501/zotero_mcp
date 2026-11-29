@@ -22,7 +22,7 @@ async def test_extended_tool_annotations_validation_and_write_flow(tmp_path):
     fake.add()
     api = LocalAPI(tmp_path / "credential", transport=httpx.MockTransport(fake))
     library = LibraryService(api)
-    pdf = PdfService([tmp_path], tmp_path / "work")
+    pdf = PdfService(tmp_path / "work")
     http = PublicHTTP()
     metadata = MetadataService(http)
     server = create_server(pdf=pdf, library=library, metadata=metadata,
@@ -52,7 +52,7 @@ async def test_extended_tool_annotations_validation_and_write_flow(tmp_path):
 async def test_all_flags_real_stdio_discovery_without_authentication(tmp_path):
     # Use this checkout even when the child starts outside the repository.
     src = str(Path(__file__).resolve().parents[1] / "src")
-    params = StdioServerParameters(command=sys.executable, args=["-m", "zotero_mcp", "--file-root", str(tmp_path),
+    params = StdioServerParameters(command=sys.executable, args=["-m", "zotero_mcp", "--enable-pdf",
         "--work-dir", str(tmp_path / "work"), "--enable-writes", "--enable-metadata", "--enable-downloads"],
         env={"PYTHONPATH": src}, cwd=str(tmp_path))
     async with stdio_client(params) as (reader, writer):
@@ -74,7 +74,7 @@ async def test_pdf_identification_uses_local_text_only(tmp_path):
         document.new_page().insert_text((40, 60), "Synthetic paper DOI: 10.1234/synthetic")
         document.set_metadata({"title": "Synthetic title"})
         document.save(path)
-    pdf = PdfService([tmp_path], tmp_path / "work")
+    pdf = PdfService(tmp_path / "work")
     try:
         result = await pdf.run(str(path), "identify", page_count=3)
         assert result["candidates"] == [{"kind": "doi", "identifier": "10.1234/synthetic", "confidence": "candidate"}]

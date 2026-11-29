@@ -32,8 +32,8 @@ def document(tmp_path):
 
 
 @pytest.fixture
-async def service(document, tmp_path):
-    instance = PdfService([document.parent], tmp_path / "work")
+async def service(tmp_path):
+    instance = PdfService(tmp_path / "work")
     yield instance
     await instance.close()
 
@@ -66,16 +66,6 @@ async def test_recover_damaged_cross_reference(service, document):
     assert document.read_bytes() == damaged
     with pymupdf.open(result["output_path"]) as output:
         assert not output.is_repaired and len(output) == 2
-
-
-async def test_root_and_symlink_boundaries(service, document, tmp_path):
-    outside = tmp_path / "private.pdf"
-    outside.write_bytes(document.read_bytes())
-    link = document.parent / "link.pdf"
-    link.symlink_to(outside)
-    for path in (outside, link, document.parent / ".." / "private.pdf"):
-        with pytest.raises(PdfError, match="outside"):
-            await service.run(str(path), "inspect", page=1, page_count=1)
 
 
 async def test_invalid_encrypted_and_out_of_range_inputs(service, document):
@@ -192,9 +182,9 @@ async def test_pdf_tools_annotations_and_schema(service, document):
     assert not result.is_error
 
 
-async def test_enabled_pdf_stdio_protocol(document, tmp_path):
+async def test_pdf_stdio_extracts_text_outside_work_dir(document, tmp_path):
     params = StdioServerParameters(command=sys.executable,
-        args=["-m", "zotero_mcp", "--file-root", str(document.parent),
+        args=["-m", "zotero_mcp", "--enable-pdf",
               "--work-dir", str(tmp_path / "stdio-work")])
     async with stdio_client(params) as (reader, writer):
         async with ClientSession(reader, writer) as session:
@@ -202,8 +192,8 @@ async def test_enabled_pdf_stdio_protocol(document, tmp_path):
             assert len((await session.list_tools()).tools) == 16
             result = await session.call_tool("pdf_extract_text", {"path": str(document)})
             assert not result.is_error
-            assert "Synthetic document" in str(result)
-            rejected = await session.call_tool("pdf_inspect", {"path": str(tmp_path / "outside.pdf")})
+            assert result.structured_content["text"].strip() == "Synthetic document for testing."
+            rejected = await session.call_tool("pdf_inspect", {"path": str(tmp_path / "missing.pdf")})
             assert rejected.is_error
 
 

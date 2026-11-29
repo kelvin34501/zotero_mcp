@@ -24,7 +24,7 @@ async def setup(tmp_path):
     with pymupdf.open() as document:
         document.new_page().insert_text((40, 60), "Synthetic searchable attachment")
         document.save(path)
-    pdf = PdfService([root], tmp_path / "work")
+    pdf = PdfService(tmp_path / "work")
     fake = FakeZotero()
     fake.add()
     api = LocalAPI(tmp_path / "credential", transport=httpx.MockTransport(fake))

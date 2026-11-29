@@ -54,7 +54,7 @@ async def saved(tmp_path):
         document.set_metadata({"title": "Synthetic export fixture"})
         document.set_toc([[1, "Synthetic chapter", 1]])
         document.save(path)
-    service = PdfService([root], tmp_path / "work", max_workers=2)
+    service = PdfService(tmp_path / "work", max_workers=2)
     directory = service.workspace / "job-synthetic"
     directory.mkdir(mode=0o700)
     digest = service._snapshot(str(path), directory)
@@ -168,7 +168,7 @@ async def test_layer_recovery_after_restart_without_original_ocr_or_engine(saved
     await service.close()
     shutil.rmtree(service.workspace / ocr_id)
     path.unlink()
-    restarted = PdfService([path.parent], service.workspace)
+    restarted = PdfService(service.workspace)
     try:
         assert restarted.status(job_id)["state"] == "interrupted"
         await restarted.resume(job_id)
@@ -374,7 +374,7 @@ async def test_terminal_status_waits_for_parallel_worker_cleanup(saved, monkeypa
 
 
 async def test_export_schema_and_real_mcp(saved):
-    service, path, ocr_id = saved
+    service, _, ocr_id = saved
     tools = {tool.name: tool for tool in await create_server(pdf=service).list_tools()}
     export = tools["pdf_export_searchable"]
     assert export.annotations.read_only_hint is False
@@ -382,7 +382,7 @@ async def test_export_schema_and_real_mcp(saved):
     assert export.annotations.open_world_hint is False
     assert export.annotations.idempotent_hint is False
     params = StdioServerParameters(command=sys.executable, args=["-m", "zotero_mcp",
-        "--file-root", str(path.parent), "--work-dir", str(service.workspace)])
+        "--enable-pdf", "--work-dir", str(service.workspace)])
     async with stdio_client(params) as (read, write):
         async with ClientSession(read, write) as session:
             await session.initialize()

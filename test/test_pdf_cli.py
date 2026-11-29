@@ -49,11 +49,10 @@ def payload(completed):
 
 def test_configuration_precedence_and_relative_paths(tmp_path, monkeypatch):
     config = tmp_path / "pdf.toml"
-    config.write_text('workspace = "saved"\nfile_roots = ["input"]\nocr_workers = 3\n')
+    config.write_text('workspace = "saved"\nocr_workers = 3\n')
     args = pdf_cli.parser().parse_args(["--config", str(config), "jobs"])
     settings = pdf_cli.configuration(args)
     assert settings["workspace"] == tmp_path / "saved"
-    assert settings["roots"] == [tmp_path / "input"]
     assert settings["ocr_workers"] == 3
     monkeypatch.setenv("ZOTERO_PDF_CONFIG", str(config))
     monkeypatch.setenv("ZOTERO_PDF_WORKSPACE", str(tmp_path / "environment"))
@@ -67,7 +66,7 @@ def test_configuration_precedence_and_relative_paths(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("contents", ['workspace = 2', 'workspace = ""', 'unknown = 1',
-    'file_roots = "input"', 'ocr_workers = true', 'ocr_memory_mib = 1', 'invalid toml'])
+    'file_roots = ["input"]', 'ocr_workers = true', 'ocr_memory_mib = 1', 'invalid toml'])
 def test_invalid_configuration(tmp_path, contents):
     config = tmp_path / "bad.toml"
     config.write_text(contents)
@@ -116,8 +115,7 @@ def test_persistent_jobs_results_resume_and_export(document, tmp_path):
     assert "Second synthetic page" in result["blocks"][0]["text"]
     assert payload(invoke(workspace, "resume", job_id))["state"] == "succeeded"
     config = tmp_path / "pdf.toml"
-    config.write_text('workspace = "work"\nfile_roots = ["removed-input-directory"]\n')
-    # Saved-job commands must not require access to old configured input roots.
+    config.write_text('workspace = "work"\n')
     configured = subprocess.run([sys.executable, "-m", "zotero_mcp.pdf_cli", "--config", str(config),
                                  "--json", "resume", job_id], cwd=elsewhere, env=environment(),
                                 capture_output=True, text=True, timeout=40)
@@ -128,19 +126,15 @@ def test_persistent_jobs_results_resume_and_export(document, tmp_path):
     assert payload(invoke(workspace, "resume", exported["job_id"]))["state"] == "succeeded"
 
 
-def test_root_restrictions_and_errors(document, tmp_path):
-    root = tmp_path / "allowed"
-    root.mkdir()
-    result = invoke(tmp_path / "work", "--file-root", root, "inspect", document)
-    assert result.returncode == 1 and "outside" in result.stderr
-    assert not result.stdout and "Traceback" not in result.stderr
+def test_invalid_job_id(tmp_path):
     result = invoke(tmp_path / "work", "status", "../invalid")
     assert result.returncode == 1 and "Unknown job ID" in result.stderr
+    assert not result.stdout and "Traceback" not in result.stderr
 
 
 async def test_cli_respects_active_workspace_lock(document, tmp_path):
     workspace = tmp_path / "work"
-    service = PdfService([document.parent], workspace)
+    service = PdfService(workspace)
     try:
         await service.run(str(document), "inspect", page=1, page_count=1)
         result = await asyncio.to_thread(invoke, workspace, "ocr", document)

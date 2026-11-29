@@ -46,8 +46,7 @@ async def benchmark(args) -> dict:
     workspace = args.work_dir.resolve()
     workspace.mkdir(parents=True, exist_ok=True, mode=0o700)
     samples = json.loads(args.manifest.read_text()) if args.manifest else synthetic_sample(workspace)
-    roots = list({Path(sample["path"]).resolve().parent for sample in samples})
-    service = PdfService(roots, workspace / "job")
+    service = PdfService(workspace / "job")
     results = []
     try:
         for sample_number, sample in enumerate(samples, 1):

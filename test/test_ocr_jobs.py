@@ -43,8 +43,8 @@ def book(tmp_path):
 
 
 @pytest.fixture
-async def service(book, tmp_path):
-    instance = PdfService([book.parent], tmp_path / "work", max_workers=1)
+async def service(tmp_path):
+    instance = PdfService(tmp_path / "work", max_workers=1)
     yield instance
     await instance.close()
 
@@ -127,7 +127,7 @@ async def test_whole_book_checkpoints_and_restart_discovery(service, book):
     assert not list(directory.glob("attempt-*"))
     assert "blocks" not in (directory / "manifest.json").read_text()
     await service.close()
-    restarted = PdfService([book.parent], service.workspace)
+    restarted = PdfService(service.workspace)
     try:
         assert restarted.list_jobs()["jobs"][0]["job_id"] == job["job_id"]
         assert restarted.status(job["job_id"], 0, 5)["next_start"] == 5
@@ -164,7 +164,7 @@ async def test_resume_after_cancel_reuses_snapshot_and_completed_pages(service, 
     await service.close()
     # Original can disappear or change: resumption must use the saved snapshot.
     book.write_text("Changed original; do not use it for resumption.")
-    restarted = PdfService([book.parent], service.workspace, max_workers=2)
+    restarted = PdfService(service.workspace, max_workers=2)
     try:
         resumed = await restarted.resume(job_id, pages="2-3")
         assert resumed["progress"]["completed"] == 1
@@ -185,7 +185,7 @@ async def test_recover_page_committed_before_manifest_update(service, book, monk
     data["pages"]["1"]["state"] = "running"
     data["pages"]["1"]["checksum"] = None
     atomic_json(path, data)
-    restarted = PdfService([book.parent], service.workspace)
+    restarted = PdfService(service.workspace)
     try:
         assert restarted.status(job_id)["state"] == "interrupted"
         assert restarted.status(job_id)["progress"]["running"] == 0
@@ -257,7 +257,7 @@ async def test_failed_page_retry_does_not_repeat_successful_pages(service, book,
 
 async def test_concurrent_resume_and_multiple_server_instances(service, book, monkeypatch):
     job_id = await interrupted_job(service, book, monkeypatch)
-    second = PdfService([book.parent], service.workspace)
+    second = PdfService(service.workspace)
     try:
         assert second.list_jobs()["total"] == 1
         with pytest.raises(PdfError, match="processing lock"):
@@ -335,7 +335,7 @@ async def test_manifest_write_failure_releases_lock_and_reports_failure(service,
 
 async def test_resume_tools_across_real_mcp_connections(book, tmp_path):
     params = StdioServerParameters(command=sys.executable, args=["-m", "zotero_mcp",
-        "--file-root", str(book.parent), "--work-dir", str(tmp_path / "mcp-work")])
+        "--enable-pdf", "--work-dir", str(tmp_path / "mcp-work")])
     async with stdio_client(params) as (reader, writer):
         async with ClientSession(reader, writer) as session:
             await session.initialize()

@@ -31,8 +31,6 @@ def parser():
     common.add_argument("--config", type=Path, help="TOML configuration file (or ZOTERO_PDF_CONFIG).")
     common.add_argument("--workspace", "--work-dir", dest="workspace", type=Path,
                         help="Checkpoint workspace (or ZOTERO_PDF_WORKSPACE; default: ./tmp/pdf).")
-    common.add_argument("--file-root", action="append", type=Path,
-                        help="Allowed input directory; repeat for multiple roots.")
     common.add_argument("--ocr-workers", type=bounded(1, 16))
     common.add_argument("--ocr-memory-mib", type=bounded(256, 1048576))
     common.add_argument("--max-input-mib", type=bounded(1, 16384))
@@ -93,14 +91,11 @@ def configuration(args):
             base = config_path.parent
         except (OSError, ValueError):
             raise PdfError("Cannot read TOML configuration; check the file and its syntax.") from None
-    allowed = {"workspace", "file_roots", "ocr_workers", "ocr_memory_mib", "max_input_mib"}
+    allowed = {"workspace", "ocr_workers", "ocr_memory_mib", "max_input_mib"}
     if config.keys() - allowed:
-        raise PdfError("Unknown configuration setting; use workspace, file_roots, ocr_workers, ocr_memory_mib, max_input_mib.")
+        raise PdfError("Unknown configuration setting. Supported settings are workspace, ocr_workers, ocr_memory_mib and max_input_mib.")
     if "workspace" in config and (not isinstance(config["workspace"], str) or not config["workspace"].strip()):
         raise PdfError("Configured workspace must be a nonempty path string.")
-    roots = config.get("file_roots", [])
-    if not isinstance(roots, list) or any(not isinstance(root, str) or not root.strip() for root in roots):
-        raise PdfError("Configured file_roots must be an array of nonempty path strings.")
     limits = {"ocr_workers": (1, 16, 2), "ocr_memory_mib": (256, 1048576, 2048),
               "max_input_mib": (1, 16384, 128)}
     resolved = {}
@@ -110,16 +105,10 @@ def configuration(args):
             raise PdfError(f"Configured {key} must be an integer from {low} to {high}.")
         resolved[key] = getattr(args, key, value)
 
-    def config_relative(value):
-        path = Path(value).expanduser()
-        return path if path.is_absolute() else base / path
-
     workspace = getattr(args, "workspace", None) or os.environ.get("ZOTERO_PDF_WORKSPACE")
     if workspace is None:
-        workspace = config_relative(config["workspace"]) if "workspace" in config else Path.cwd() / "tmp" / "pdf"
+        workspace = base / Path(config["workspace"]).expanduser() if "workspace" in config else Path.cwd() / "tmp" / "pdf"
     resolved["workspace"] = Path(workspace).expanduser().resolve()
-    resolved["roots"] = ([root.expanduser().resolve() for root in args.file_root]
-                         if hasattr(args, "file_root") else [config_relative(root).resolve() for root in roots])
     return resolved
 
 
@@ -140,14 +129,7 @@ async def wait_for_job(service, status):
 
 async def execute(args, config):
     workspace = config["workspace"]
-    roots = config["roots"]
-    if not hasattr(args, "path"):
-        # Saved jobs use their own snapshots even if original roots no longer exist.
-        workspace.mkdir(parents=True, exist_ok=True, mode=0o700)
-        roots = [workspace]
-    elif not roots:
-        roots = [args.path.expanduser().resolve().parent]
-    service = PdfService(roots, workspace, max_workers=config["ocr_workers"],
+    service = PdfService(workspace, max_workers=config["ocr_workers"],
                          memory_mib=config["ocr_memory_mib"], max_input_mib=config["max_input_mib"])
     print(f"Workspace: {workspace}", file=sys.stderr, flush=True)
     try:

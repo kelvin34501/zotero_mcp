@@ -33,7 +33,7 @@ async def test_mcp_returns_transfer_id_and_shutdown_preserves_recovery(tmp_path)
     fake = FakeZotero()
     api = LocalAPI(tmp_path / "credential", transport=httpx.MockTransport(fake))
     library = LibraryService(api)
-    pdf = PdfService([tmp_path], tmp_path / "work")
+    pdf = PdfService(tmp_path / "work")
     attachments = AttachmentService(pdf, library, None)
     server = create_server(pdf=pdf, library=library, attachments=attachments)
     reached = asyncio.Event()
@@ -57,7 +57,7 @@ async def test_mcp_returns_transfer_id_and_shutdown_preserves_recovery(tmp_path)
     assert not attachments._tasks and pdf._active == 0 and pdf._workspace_lock is None
     assert attachments.status(transfer_id)["state"] == "uncertain"
     # A new process/service can claim the workspace and explicitly resume.
-    reopened_pdf = PdfService([tmp_path], tmp_path / "work")
+    reopened_pdf = PdfService(tmp_path / "work")
     reopened = AttachmentService(reopened_pdf, library, None)
     api.transport = httpx.MockTransport(fake)
     try:
@@ -94,7 +94,7 @@ async def handler(request):
     return await fake(request)
 api = LocalAPI(root / 'credential', transport=httpx.MockTransport(handler))
 library = LibraryService(api)
-pdf = PdfService([root], root / 'work')
+pdf = PdfService(root / 'work')
 attachments = AttachmentService(pdf, library, None)
 create_server(pdf=pdf, library=library, attachments=attachments).run()
 """

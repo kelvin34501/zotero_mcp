@@ -1,4 +1,4 @@
-"""Configured file access, persistent page checkpoints, and isolated PDF workers."""
+"""PDF input snapshots, persistent page checkpoints, and isolated workers."""
 
 import asyncio
 from collections import Counter
@@ -33,13 +33,8 @@ class Job:
 
 
 class PdfService:
-    def __init__(self, roots: list[Path], workspace: Path, *, timeout: float = 600,
+    def __init__(self, workspace: Path, *, timeout: float = 600,
                  max_workers: int = 2, memory_mib: int = 2048, max_input_mib: int | None = None):
-        if not roots:
-            raise ValueError("At least one file root is required.")
-        self.roots = tuple(root.resolve(strict=True) for root in roots)
-        if not all(root.is_dir() for root in self.roots):
-            raise ValueError("File roots must be existing directories.")
         if max_input_mib is not None and not 1 <= max_input_mib <= 16384:
             raise ValueError("Maximum PDF input must be 1–16384 MiB.")
         self.workspace = workspace.resolve()
@@ -64,8 +59,6 @@ class PdfService:
         maximum = MAX_INPUT_BYTES if self.max_input_mib is None else self.max_input_mib * 1024 * 1024
         try:
             path = Path(source).resolve(strict=True)
-            if not any(path.is_relative_to(root) for root in (*self.roots, self.workspace)):
-                raise PdfError("File is outside the configured file roots.")
             fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | os.O_NONBLOCK)
             with os.fdopen(fd, "rb") as incoming:
                 info = os.fstat(incoming.fileno())
