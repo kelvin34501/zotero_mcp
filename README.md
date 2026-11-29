@@ -30,7 +30,7 @@ Writes require Zotero 10+ and explicit authorization through Zotero's own dialog
   src/zotero_mcp/attachment.py # Upload phase checkpoints, downloads and full-text indexing
   src/zotero_mcp/metadata.py # DOI, ISBN, PMID and arXiv lookup/enrichment
   src/zotero_mcp/public_http.py # Bounded HTTPS with public-address pinning
-  src/zotero_mcp/pdf.py     # Configured file roots and worker lifecycle
+  src/zotero_mcp/pdf.py     # PDF snapshots and worker lifecycle
   src/zotero_mcp/pdf_cli.py # Terminal PDF/OCR commands and workspace configuration
   src/zotero_mcp/pdf_worker.py # Isolated PDF processing and OCR engines
   src/zotero_mcp/pdf_export.py # Persistent searchable PDF export jobs
@@ -156,7 +156,6 @@ For persistent settings, save a local file such as `tmp/pdf-cli.toml`:
 
 ```toml
 workspace = "pdf-cli"
-file_roots = ["papers"]
 ocr_workers = 2
 ocr_memory_mib = 2048
 max_input_mib = 128
@@ -173,9 +172,8 @@ Paths inside TOML resolve relative to the configuration file, so this example
 stores checkpoints in `tmp/pdf-cli`. Precedence is command flags,
 then environment variables, then TOML, then defaults. Only configuration and
 workspace paths have environment overrides. Common flags can precede or follow
-the subcommand. `--file-root` can be repeated and overrides configured roots;
-when no roots are configured, an explicit input file grants access to its parent
-directory for that invocation. Saved-job commands use workspace snapshots.
+the subcommand. Pass the PDF path directly to commands that take an input file.
+Saved-job commands use workspace snapshots.
 
 CLI and MCP use the same checkpoint format. A workspace permits only one active
 processing service; use separate workspaces for concurrent CLI/MCP processing,
@@ -231,8 +229,7 @@ python3 -m venv .venv
 .venv/bin/python -m pip install --no-deps -e .
 ```
 
-**Connect the MCP client.** Create the input directory with `mkdir -p tmp/papers`
-and place a scanned PDF there. Use `pwd` in the repository root and replace
+**Connect the MCP client.** Use `pwd` in the repository root and replace
 `/absolute/path/to/zotero` below with its output. For clients that use
 `mcpServers` JSON, add or update this entry. For other clients, use the same
 command and arguments with the stdio transport. Keep any existing flags you use.
@@ -243,7 +240,7 @@ command and arguments with the stdio transport. Keep any existing flags you use.
     "zotero": {
       "command": "/absolute/path/to/zotero/.venv/bin/zotero_mcp",
       "args": [
-        "--file-root", "/absolute/path/to/zotero/tmp/papers",
+        "--enable-pdf",
         "--work-dir", "/absolute/path/to/zotero/tmp/pdf"
       ]
     }
@@ -255,11 +252,11 @@ Restart the server from the MCP client. The server stores models and job
 checkpoints in the work directory. It reuses bundled models and may download
 missing models on first use.
 
-**Verify automatic selection.** Call `pdf_start_ocr` with the absolute path
+**Verify automatic selection.** Call `pdf_start_ocr` with the server-side path
 to a PDF whose first page is a scan. Leave `backend` and `languages` unset.
 
 ```json
-{"path": "/absolute/path/to/zotero/tmp/papers/scan.pdf", "page": 1}
+{"path": "/mnt/archive/scan.pdf", "page": 1}
 ```
 
 Pass the returned `job_id` to `pdf_job_status` and poll while the state is
@@ -306,18 +303,22 @@ environment and launch the installed `.venv/bin/zotero-pdf` or `.venv/bin/zotero
 
 ### PDF tools in MCP
 
-Enable file access explicitly in your MCP launch arguments:
+Start the server with `--enable-pdf` to expose the PDF tools.
 
 ```bash
-.venv/bin/zotero_mcp --file-root tmp/papers --work-dir tmp/pdf
+.venv/bin/zotero_mcp --enable-pdf --work-dir tmp/pdf
 ```
 
-Repeat `--file-root` for additional directories. Choose narrow directories containing
-documents; avoid granting access to credentials or an entire home directory.
-Paths passed to tools must resolve inside a configured root or the work directory.
-The default work directory is `./tmp/pdf` relative to the server's working directory.
-Without optional capability flags, only the original six Zotero read tools are exposed.
-Create the input directory and place the PDFs there before starting the server.
+Pass any PDF path the server can read, even if the client cannot see the file.
+For example, call `pdf_inspect` with `{"path": "/mnt/archive/paper.pdf"}`.
+Relative paths resolve from the server process's working directory. The server
+stores snapshots, checkpoints and generated files in `--work-dir`, which defaults
+to `./tmp/pdf`. A server started without flags exposes the six Zotero read tools.
+
+**Upgrading an existing configuration.** Replace all `--file-root DIR` pairs
+in the MCP launch arguments with a single `--enable-pdf` and restart the server.
+For `zotero-pdf`, remove any `--file-root DIR` arguments and delete `file_roots`
+from the CLI's TOML configuration. Keep the same work directory to reuse saved jobs.
 
 | Optional tool | Purpose |
 | --- | --- |
@@ -409,7 +410,7 @@ manifest and cannot be resumed.
 Configure resource limits in the MCP server launch arguments, for example:
 
 ```bash
-.venv/bin/zotero_mcp --file-root tmp/papers --work-dir tmp/pdf \
+.venv/bin/zotero_mcp --enable-pdf --work-dir tmp/pdf \
   --ocr-workers 2 --ocr-memory-mib 2048 --max-input-mib 1024
 ```
 
@@ -586,14 +587,14 @@ Enable the desired capabilities explicitly. Run from the repository directory so
 private credentials use its ignored `credential/` directory:
 
 ```bash
-.venv/bin/zotero_mcp --file-root tmp/papers --work-dir tmp/pdf \
+.venv/bin/zotero_mcp --enable-pdf --work-dir tmp/pdf \
   --enable-writes --enable-metadata --enable-downloads
 ```
 
 This exposes **35 tools**: the six library reads, ten PDF/OCR/export tools, and the
 19 tools below. No new Python dependencies are required. Writes and metadata lookup
 can run without PDF dependencies; attachment processing/downloads need the `pdf`
-extra and `--file-root`. `--enable-downloads` requires `--file-root`. Restart the MCP
+extra and `--enable-pdf`. Restart the MCP
 client's server process after changing these arguments. Desktop integration is not
 implemented or planned for this scope.
 
@@ -658,7 +659,7 @@ and file hashes are always read for the relevant write preflight; they are not c
 
 ### Attachment workflows
 
-Import takes a configured local PDF path, optional parent key, title, bare `.pdf`
+Import takes a PDF path readable by the server, optional parent key, title, bare `.pdf`
 filename and unique request ID. It copies and validates the input once, creates the
 attachment, obtains an upload token, streams bytes to the fixed local Zotero endpoint,
 and registers the upload. The source file is never modified. Replacement accepts an
